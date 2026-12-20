@@ -278,24 +278,5 @@ def get_ligne10_status():
     return jsonify(payload)
 
 
-
-
-@app.route("/ligne10/status", methods=["GET"])
-def get_ligne10_status():
-    global _last_fetch_ts, _cached_payload
-
-    now_ts = time.time()
-    if now_ts - _last_fetch_ts >= CACHE_TTL_SECONDS:
-        try:
-            fresh = fetch_live_ligne10()
-            if fresh is not None:
-                _cached_payload = fresh
-                _last_fetch_ts = now_ts
-        except Exception as exc:
-            print(f"[PRIM] Exception : {exc}")
-
-    return jsonify(_cached_payload)
-
-
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5001)
