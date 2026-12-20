@@ -4,11 +4,12 @@ import time
 import unicodedata
 from flask import Flask, jsonify
 import requests
+import os
 
 app = Flask(__name__)
 
-# Clé API PRIM
-API_KEY = "ehJ6Wpnt2rNGybWdyF0vHjEmcGLiqCWH"
+# Clé API PRIM (à ne pas partager publiquement, mais ici c'est un exemple)
+API_KEY = os.environ.get("PRIM_API_KEY")
 PRIM_URL = "https://prim.iledefrance-mobilites.fr/marketplace/requete-ligne"
 LINE_REF = "STIF:Line::C01380:"
 
