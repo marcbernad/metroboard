@@ -13,10 +13,17 @@ API_KEY = os.environ.get("PRIM_API_KEY")
 PRIM_URL = "https://prim.iledefrance-mobilites.fr/marketplace/requete-ligne"
 LINE_REF = "STIF:Line::C01380:"
 
-# Cache court (15s) pour protéger le quota PRIM si l'ESP32 appelle toutes les 2-3s
-CACHE_TTL_SECONDS = 8
+CACHE_TTL_SECONDS = 10
+MAX_STALE_SECONDS = 45
 _last_fetch_ts = 0.0
-_cached_payload = {"trains": [], "live_count": 0}
+_last_success_ts = 0.0
+_cached_payload = {
+    "trains": [],
+    "live_count": 0,
+    "ok": False,
+    "cache_age_seconds": None,
+}
+
 
 # Ordre exact de tes 23 LEDs (index 0 à 22)
 STATIONS_ORDERED = [
@@ -130,7 +137,7 @@ def fetch_live_ligne10():
         PRIM_URL,
         headers=headers,
         params={"LineRef": LINE_REF},
-        timeout=8,
+        timeout=10,
     )
     if resp.status_code != 200:
         print(f"[PRIM] Erreur HTTP {resp.status_code} : {resp.text[:200]}")
@@ -149,7 +156,7 @@ def fetch_live_ligne10():
             journeys.extend(frame.get("EstimatedVehicleJourney", []))
 
     now = datetime.now(timezone.utc)
-    live_trains = []
+    candidates = []
     train_id = 1
 
     for journey in journeys:
@@ -205,35 +212,71 @@ def fetch_live_ligne10():
         if station_idx == target_idx:
             state = "STOPPED"
 
-        print(
-            f"  Rame #{train_id:02d} [{direction:10s}] {state:7s} | "
-            f"idx={station_idx} ({STATIONS_ORDERED[station_idx]}) -> "
-            f"target={target_idx} ({STATIONS_ORDERED[target_idx]}) "
-            f"[prochain={stop_name}, dans {delta_minutes:.1f} min]"
-        )
-
-        live_trains.append({
-            "id": train_id,
-            "station_index": station_idx,
-            "target_index": target_idx,
-            "direction": direction,
-            "state": state,
-        })
+        candidates.append((
+            abs(delta_minutes),
+            {
+                "id": train_id,
+                "station_index": station_idx,
+                "target_index": target_idx,
+                "direction": direction,
+                "state": state,
+            },
+            stop_name,
+            delta_minutes,
+        ))
         train_id += 1
 
+    # Garde la rame la plus proche par (station_index, direction) pour éviter l'empilement
+    candidates.sort(key=lambda item: item[0])
+    best_by_slot = {}
+    for _, train, stop_name, delta_minutes in candidates:
+        slot = (train["station_index"], train["direction"])
+        if slot not in best_by_slot:
+            best_by_slot[slot] = (train, stop_name, delta_minutes)
+
     deduped = []
-    seen = set()
-    for t in live_trains:
-        key = (t["station_index"], t["target_index"], t["direction"], t["state"])
-        if key not in seen:
-            seen.add(key)
-            deduped.append(t)
+    for idx, (train, stop_name, delta_minutes) in enumerate(best_by_slot.values(), start=1):
+        train["id"] = idx
+        deduped.append(train)
+        print(
+            f"  Rame #{idx:02d} [{train['direction']:10s}] {train['state']:7s} | "
+            f"idx={train['station_index']} -> target={train['target_index']} "
+            f"[prochain={stop_name}, dans {delta_minutes:.1f} min]"
+        )
 
     print(f"[PRIM] {len(journeys)} courses reçues -> {len(deduped)} rames actives sur la ligne.")
     return {
         "trains": deduped,
         "live_count": len(deduped),
+        "ok": True,
     }
+
+
+@app.route("/ligne10/status", methods=["GET"])
+def get_ligne10_status():
+    global _last_fetch_ts, _last_success_ts, _cached_payload
+
+    now_ts = time.time()
+    if now_ts - _last_fetch_ts >= CACHE_TTL_SECONDS:
+        _last_fetch_ts = now_ts
+        try:
+            fresh = fetch_live_ligne10()
+            if fresh is not None:
+                _cached_payload = fresh
+                _last_success_ts = now_ts
+        except Exception as exc:
+            print(f"[PRIM] Exception : {exc}")
+
+    age = round(now_ts - _last_success_ts, 1) if _last_success_ts else None
+    payload = dict(_cached_payload)
+    payload["cache_age_seconds"] = age
+
+    # Si le cache est trop vieux (PRIM en erreur/quota), on signale qu'il n'est plus frais
+    if age is None or age > MAX_STALE_SECONDS:
+        payload["ok"] = False
+
+    return jsonify(payload)
+
 
 
 
