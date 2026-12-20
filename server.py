@@ -152,11 +152,14 @@ def fetch_live_ligne10():
         dest_list = journey.get("DestinationName", []) or journey.get("DirectionName", [])
         destination = dest_list[0].get("value", "") if dest_list else ""
         dest_norm = normalize_name(destination)
-        direction = (
-            "BOULOGNE"
-            if ("boulogne" in dest_norm or "saint cloud" in dest_norm)
-            else "AUSTERLITZ"
-        )
+
+        if "boulogne" in dest_norm or "saint cloud" in dest_norm:
+            direction = "BOULOGNE"
+        elif "austerlitz" in dest_norm:
+            direction = "AUSTERLITZ"
+        else:
+            continue
+
 
         # Le 1er appel de la liste est la prochaine station de la rame
         first_call = calls[0]
@@ -164,6 +167,7 @@ def fetch_live_ligne10():
         stop_name = stop_list[0].get("value", "") if stop_list else ""
         next_idx = resolve_station_index(stop_name)
         if next_idx is None:
+            print(f"[WARN] Station non reconnue : stop_name='{stop_name}' | dest='{destination}'")
             continue
 
         at_stop = bool(first_call.get("VehicleAtStop", False))
@@ -211,10 +215,28 @@ def fetch_live_ligne10():
         })
         train_id += 1
 
-    print(f"[PRIM] {len(journeys)} courses reçues -> {len(live_trains)} rames actives sur la ligne.")
+        live_trains.append({
+            "id": train_id,
+            "station_index": station_idx,
+            "target_index": target_idx,
+            "direction": direction,
+            "state": state,
+        })
+        train_id += 1
+
+    # <-- ICI, une fois toutes les courses parcourues
+    deduped = []
+    seen = set()
+    for t in live_trains:
+        key = (t["station_index"], t["target_index"], t["direction"], t["state"])
+        if key not in seen:
+            seen.add(key)
+            deduped.append(t)
+
+    print(f"[PRIM] {len(journeys)} courses reçues -> {len(deduped)} rames actives sur la ligne.")
     return {
-        "trains": live_trains,
-        "live_count": len(live_trains),
+        "trains": deduped,
+        "live_count": len(deduped),
     }
 
 
