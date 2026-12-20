@@ -14,7 +14,7 @@ PRIM_URL = "https://prim.iledefrance-mobilites.fr/marketplace/requete-ligne"
 LINE_REF = "STIF:Line::C01380:"
 
 # Cache court (15s) pour protéger le quota PRIM si l'ESP32 appelle toutes les 2-3s
-CACHE_TTL_SECONDS = 15
+CACHE_TTL_SECONDS = 8
 _last_fetch_ts = 0.0
 _cached_payload = {"trains": [], "live_count": 0}
 
@@ -103,11 +103,19 @@ def parse_iso_datetime(dt_str: str):
 
 def get_prev_and_next_on_route(station_idx: int, direction: str):
     route = ROUTE_BOULOGNE if direction == "BOULOGNE" else ROUTE_AUSTERLITZ
+
     if station_idx not in route:
         return station_idx, station_idx
+
     pos = route.index(station_idx)
     prev_idx = route[pos - 1] if pos > 0 else route[0]
     next_idx = route[pos + 1] if pos < len(route) - 1 else route[-1]
+
+    # Évite qu'une rame en fin de boucle Austerlitz pointe vers l'extrémité 22 sans sortie
+    if direction == "AUSTERLITZ" and station_idx == 22:
+        prev_idx = 21
+        next_idx = 14
+
     return prev_idx, next_idx
 
 
@@ -160,8 +168,6 @@ def fetch_live_ligne10():
         else:
             continue
 
-
-        # Le 1er appel de la liste est la prochaine station de la rame
         first_call = calls[0]
         stop_list = first_call.get("StopPointName", [])
         stop_name = stop_list[0].get("value", "") if stop_list else ""
@@ -182,8 +188,6 @@ def fetch_live_ligne10():
         else:
             delta_minutes = 0.0 if at_stop else 99.0
 
-        # On ne garde que les rames à quai ou à moins de 4 minutes de leur prochain arrêt
-        # (cela exclut les départs futurs encore garés au terminus dans 15-30 min)
         if not at_stop and not (-1.5 <= delta_minutes <= 4.0):
             continue
 
@@ -194,10 +198,12 @@ def fetch_live_ligne10():
             target_idx = after_next_idx
             state = "STOPPED"
         else:
-            # La rame approche de next_idx : elle vient de prev_idx
             station_idx = prev_idx
             target_idx = next_idx
             state = "MOVING"
+
+        if station_idx == target_idx:
+            state = "STOPPED"
 
         print(
             f"  Rame #{train_id:02d} [{direction:10s}] {state:7s} | "
@@ -215,16 +221,6 @@ def fetch_live_ligne10():
         })
         train_id += 1
 
-        live_trains.append({
-            "id": train_id,
-            "station_index": station_idx,
-            "target_index": target_idx,
-            "direction": direction,
-            "state": state,
-        })
-        train_id += 1
-
-    # <-- ICI, une fois toutes les courses parcourues
     deduped = []
     seen = set()
     for t in live_trains:
@@ -238,6 +234,7 @@ def fetch_live_ligne10():
         "trains": deduped,
         "live_count": len(deduped),
     }
+
 
 
 @app.route("/ligne10/status", methods=["GET"])
