@@ -1,14 +1,13 @@
 from datetime import datetime, timezone
+import os
 import re
 import time
 import unicodedata
 from flask import Flask, jsonify
 import requests
-import os
 
 app = Flask(__name__)
 
-# Clé API PRIM (à ne pas partager publiquement, mais ici c'est un exemple)
 API_KEY = os.environ.get("PRIM_API_KEY")
 PRIM_URL = "https://prim.iledefrance-mobilites.fr/marketplace/requete-ligne"
 LINE_REF = "STIF:Line::C01380:"
@@ -24,6 +23,7 @@ _cached_payload = {
     "cache_age_seconds": None,
 }
 
+_http_session = requests.Session()
 
 # Ordre exact de tes 23 LEDs (index 0 à 22)
 STATIONS_ORDERED = [
@@ -102,7 +102,6 @@ def parse_iso_datetime(dt_str: str):
     if not dt_str:
         return None
     try:
-        # Python 3.7+ gère fromisoformat (avec 'Z' remplacé par '+00:00')
         return datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
     except Exception:
         return None
@@ -118,7 +117,6 @@ def get_prev_and_next_on_route(station_idx: int, direction: str):
     prev_idx = route[pos - 1] if pos > 0 else route[0]
     next_idx = route[pos + 1] if pos < len(route) - 1 else route[-1]
 
-    # Évite qu'une rame en fin de boucle Austerlitz pointe vers l'extrémité 22 sans sortie
     if direction == "AUSTERLITZ" and station_idx == 22:
         prev_idx = 21
         next_idx = 14
@@ -139,17 +137,21 @@ def _is_loop_zone(idx: int) -> bool:
 def fetch_live_ligne10():
     global _last_seen_idx
 
+    if not API_KEY:
+        print("[PRIM] PRIM_API_KEY manquante dans l'environnement.")
+        return None
+
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
         "User-Agent": "Metroboard-L10/2.0",
     }
 
-    resp = requests.get(
+    resp = _http_session.get(
         PRIM_URL,
         headers=headers,
         params={"LineRef": LINE_REF},
-        timeout=10,
+        timeout=12,
     )
     if resp.status_code != 200:
         print(f"[PRIM] Erreur HTTP {resp.status_code} : {resp.text[:200]}")
@@ -207,7 +209,7 @@ def fetch_live_ligne10():
         else:
             delta_minutes = 0.0 if at_stop else 99.0
 
-        if not at_stop and not (-1.5 <= delta_minutes <= 4.0):
+        if not at_stop and not (-1.0 <= delta_minutes <= 4.0):
             continue
 
         prev_idx, after_next_idx = get_prev_and_next_on_route(next_idx, direction)
@@ -221,7 +223,6 @@ def fetch_live_ligne10():
             target_idx = next_idx
             state = "MOVING"
 
-        # Garde-fou anti-rebond hors boucle d'Auteuil
         journey_key = (
             journey.get("DatedVehicleJourneyRef", {}).get("value")
             or journey.get("FramedVehicleJourneyRef", {}).get("DatedVehicleJourneyRef")
@@ -254,7 +255,6 @@ def fetch_live_ligne10():
         ))
         train_id += 1
 
-    # Garde la rame la plus proche par (station_index, target_index, direction)
     candidates.sort(key=lambda item: item[0])
     best_by_slot = {}
     for _, train, stop_name, delta_minutes in candidates:
@@ -280,7 +280,6 @@ def fetch_live_ligne10():
     }
 
 
-
 @app.route("/ligne10/status", methods=["GET"])
 def get_ligne10_status():
     global _last_fetch_ts, _last_success_ts, _cached_payload
@@ -300,7 +299,6 @@ def get_ligne10_status():
     payload = dict(_cached_payload)
     payload["cache_age_seconds"] = age
 
-    # Si le cache est trop vieux (PRIM en erreur/quota), on signale qu'il n'est plus frais
     if age is None or age > MAX_STALE_SECONDS:
         payload["ok"] = False
 
