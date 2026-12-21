@@ -126,7 +126,19 @@ def get_prev_and_next_on_route(station_idx: int, direction: str):
     return prev_idx, next_idx
 
 
+_last_seen_idx = {
+    "BOULOGNE": {},
+    "AUSTERLITZ": {},
+}
+
+
+def _is_loop_zone(idx: int) -> bool:
+    return idx in (14, 15, 16, 17, 18, 19, 20, 21, 22)
+
+
 def fetch_live_ligne10():
+    global _last_seen_idx
+
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
@@ -209,6 +221,22 @@ def fetch_live_ligne10():
             target_idx = next_idx
             state = "MOVING"
 
+        # Garde-fou anti-rebond hors boucle d'Auteuil
+        journey_key = (
+            journey.get("DatedVehicleJourneyRef", {}).get("value")
+            or journey.get("FramedVehicleJourneyRef", {}).get("DatedVehicleJourneyRef")
+            or f"{direction}:{next_idx}"
+        )
+        prev_seen = _last_seen_idx[direction].get(journey_key)
+        if prev_seen is not None and not _is_loop_zone(station_idx) and not _is_loop_zone(prev_seen):
+            if direction == "AUSTERLITZ" and station_idx > prev_seen:
+                station_idx = prev_seen
+                state = "STOPPED"
+            elif direction == "BOULOGNE" and station_idx < prev_seen:
+                station_idx = prev_seen
+                state = "STOPPED"
+        _last_seen_idx[direction][journey_key] = station_idx
+
         if station_idx == target_idx:
             state = "STOPPED"
 
@@ -226,11 +254,11 @@ def fetch_live_ligne10():
         ))
         train_id += 1
 
-    # Garde la rame la plus proche par (station_index, direction) pour éviter l'empilement
+    # Garde la rame la plus proche par (station_index, target_index, direction)
     candidates.sort(key=lambda item: item[0])
     best_by_slot = {}
     for _, train, stop_name, delta_minutes in candidates:
-        slot = (train["station_index"], train["direction"])
+        slot = (train["station_index"], train["target_index"], train["direction"])
         if slot not in best_by_slot:
             best_by_slot[slot] = (train, stop_name, delta_minutes)
 
@@ -250,6 +278,7 @@ def fetch_live_ligne10():
         "live_count": len(deduped),
         "ok": True,
     }
+
 
 
 @app.route("/ligne10/status", methods=["GET"])
