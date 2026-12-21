@@ -134,8 +134,11 @@ def _is_loop_zone(idx: int) -> bool:
     return idx in (14, 15, 16, 17, 18, 19, 20, 21, 22)
 
 
+_prev_trains_by_key = {}
+
+
 def fetch_live_ligne10():
-    global _last_seen_idx
+    global _last_seen_idx, _prev_trains_by_key
 
     if not API_KEY:
         print("[PRIM] PRIM_API_KEY manquante dans l'environnement.")
@@ -272,12 +275,45 @@ def fetch_live_ligne10():
             f"[prochain={stop_name}, dans {delta_minutes:.1f} min]"
         )
 
+    # --- LOGS DE DIAGNOSTIC PRIM ([LOST] / [DIFF]) ---
+    current_by_key = {}
+    for train, stop_name, delta_minutes in best_by_slot.values():
+        key = (train["direction"], train["station_index"])
+        current_by_key[key] = (train, stop_name, delta_minutes)
+
+    for key, (old_train, old_stop, old_delta) in _prev_trains_by_key.items():
+        if key not in current_by_key:
+            print(
+                f"  [LOST] {old_train['direction']:10s} idx={old_train['station_index']} "
+                f"target={old_train['target_index']} state={old_train['state']} "
+                f"(dernier stop='{old_stop}', delta={old_delta:.1f} min)"
+            )
+
+    for key, (train, stop_name, delta_minutes) in current_by_key.items():
+        old = _prev_trains_by_key.get(key)
+        if old:
+            old_train, _, _ = old
+            target_changed = old_train["target_index"] != train["target_index"]
+            state_changed = old_train["state"] != train["state"]
+            in_loop = _is_loop_zone(train["station_index"]) or _is_loop_zone(train["target_index"])
+            if target_changed or (state_changed and in_loop):
+                print(
+                    f"  [DIFF] {train['direction']:10s} "
+                    f"{old_train['station_index']}->{old_train['target_index']} ({old_train['state']}) "
+                    f"=> {train['station_index']}->{train['target_index']} ({train['state']}) "
+                    f"[stop='{stop_name}', delta={delta_minutes:.1f} min]"
+                )
+
+    _prev_trains_by_key = current_by_key
+    # --------------------------------------------------
+
     print(f"[PRIM] {len(journeys)} courses reçues -> {len(deduped)} rames actives sur la ligne.")
     return {
         "trains": deduped,
         "live_count": len(deduped),
         "ok": True,
     }
+
 
 
 @app.route("/ligne10/status", methods=["GET"])
