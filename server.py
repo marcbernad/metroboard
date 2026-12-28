@@ -14,7 +14,7 @@ API_KEY = os.environ.get("PRIM_API_KEY")
 PRIM_URL = "https://prim.iledefrance-mobilites.fr/marketplace/requete-ligne"
 LINE_REF = "STIF:Line::C01380:"
 
-CACHE_TTL_SECONDS = 10
+CACHE_TTL_SECONDS = 5
 MAX_STALE_SECONDS = 45
 HOLD_SECONDS = 12.0
 
