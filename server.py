@@ -8,13 +8,16 @@ from flask_cors import CORS
 import requests
 
 app = Flask(__name__)
-CORS(app) # Autorise le navigateur / simulateur à lire votre JSON
+CORS(app)  # Autorise le navigateur / simulateur à lire votre JSON
+
 API_KEY = os.environ.get("PRIM_API_KEY")
 PRIM_URL = "https://prim.iledefrance-mobilites.fr/marketplace/requete-ligne"
 LINE_REF = "STIF:Line::C01380:"
 
 CACHE_TTL_SECONDS = 10
 MAX_STALE_SECONDS = 45
+HOLD_SECONDS = 30.0
+
 _last_fetch_ts = 0.0
 _last_success_ts = 0.0
 _cached_payload = {
@@ -136,10 +139,39 @@ def _is_loop_zone(idx: int) -> bool:
 
 
 _prev_trains_by_key = {}
+_train_memory = {}
+_train_ids_by_key = {}
+_next_train_id = 1
+
+
+def _extract_journey_key(journey: dict, direction: str, next_idx: int) -> str:
+    dvj = journey.get("DatedVehicleJourneyRef")
+    if isinstance(dvj, dict):
+        dvj = dvj.get("value")
+    if isinstance(dvj, str) and dvj.strip():
+        return dvj.strip()
+
+    fvj = journey.get("FramedVehicleJourneyRef")
+    if isinstance(fvj, dict):
+        ref = fvj.get("DatedVehicleJourneyRef")
+        if isinstance(ref, dict):
+            ref = ref.get("value")
+        if isinstance(ref, str) and ref.strip():
+            return ref.strip()
+
+    return f"{direction}:{next_idx}"
+
+
+def _get_stable_train_id(key: tuple) -> int:
+    global _next_train_id
+    if key not in _train_ids_by_key:
+        _train_ids_by_key[key] = _next_train_id
+        _next_train_id += 1
+    return _train_ids_by_key[key]
 
 
 def fetch_live_ligne10():
-    global _last_seen_idx, _prev_trains_by_key
+    global _last_seen_idx, _prev_trains_by_key, _train_memory
 
     if not API_KEY:
         print("[PRIM] PRIM_API_KEY manquante dans l'environnement.")
@@ -148,7 +180,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.0",
+        "User-Agent": "Metroboard-L10/2.1",
     }
 
     resp = _http_session.get(
@@ -174,8 +206,9 @@ def fetch_live_ligne10():
             journeys.extend(frame.get("EstimatedVehicleJourney", []))
 
     now = datetime.now(timezone.utc)
+    now_ts = time.time()
+    seen_this_cycle = set()
     candidates = []
-    train_id = 1
 
     for journey in journeys:
         calls = journey.get("EstimatedCalls", {}).get("EstimatedCall", [])
@@ -213,7 +246,7 @@ def fetch_live_ligne10():
         else:
             delta_minutes = 0.0 if at_stop else 99.0
 
-        if not at_stop and not (-1.0 <= delta_minutes <= 4.0):
+        if not at_stop and not (-0.5 <= delta_minutes <= 2.5):
             continue
 
         prev_idx, after_next_idx = get_prev_and_next_on_route(next_idx, direction)
@@ -227,11 +260,9 @@ def fetch_live_ligne10():
             target_idx = next_idx
             state = "MOVING"
 
-        journey_key = (
-            journey.get("DatedVehicleJourneyRef", {}).get("value")
-            or journey.get("FramedVehicleJourneyRef", {}).get("DatedVehicleJourneyRef")
-            or f"{direction}:{next_idx}"
-        )
+        journey_key = _extract_journey_key(journey, direction, next_idx)
+        key = (direction, journey_key)
+
         prev_seen = _last_seen_idx[direction].get(journey_key)
         if prev_seen is not None and not _is_loop_zone(station_idx) and not _is_loop_zone(prev_seen):
             if direction == "AUSTERLITZ" and station_idx > prev_seen:
@@ -242,56 +273,78 @@ def fetch_live_ligne10():
                 state = "STOPPED"
         _last_seen_idx[direction][journey_key] = station_idx
 
+        if direction == "BOULOGNE" and station_idx == 19:
+            target_idx = 19
+            state = "STOPPED"
+
         if station_idx == target_idx:
             state = "STOPPED"
 
-        candidates.append((
-            abs(delta_minutes),
-            {
-                "id": train_id,
-                "station_index": station_idx,
-                "target_index": target_idx,
-                "direction": direction,
-                "state": state,
-            },
-            stop_name,
-            delta_minutes,
-        ))
-        train_id += 1
+        train_obj = {
+            "id": _get_stable_train_id(key),
+            "station_index": station_idx,
+            "target_index": target_idx,
+            "direction": direction,
+            "state": state,
+        }
+
+        candidates.append((abs(delta_minutes), key, train_obj, stop_name, delta_minutes))
 
     candidates.sort(key=lambda item: item[0])
     best_by_slot = {}
-    for _, train, stop_name, delta_minutes in candidates:
-        slot = (train["station_index"], train["target_index"], train["direction"])
+    for _, key, train, stop_name, delta_minutes in candidates:
+        slot = (train["direction"], train["station_index"], train["target_index"])
         if slot not in best_by_slot:
-            best_by_slot[slot] = (train, stop_name, delta_minutes)
+            best_by_slot[slot] = (key, train, stop_name, delta_minutes)
+            seen_this_cycle.add(key)
+            _train_memory[key] = {
+                "train": train,
+                "last_seen": now_ts,
+                "stop_name": stop_name,
+                "delta": delta_minutes,
+            }
+
+    expired_keys = []
+    for key, entry in _train_memory.items():
+        if key in seen_this_cycle:
+            continue
+        age = now_ts - entry["last_seen"]
+        if age <= HOLD_SECONDS:
+            held_train = dict(entry["train"])
+            held_train["state"] = "STOPPED"
+            slot = (held_train["direction"], held_train["station_index"], held_train["target_index"])
+            if slot not in best_by_slot:
+                best_by_slot[slot] = (key, held_train, entry["stop_name"], entry["delta"])
+        else:
+            expired_keys.append(key)
+
+    for key in expired_keys:
+        del _train_memory[key]
 
     deduped = []
-    for idx, (train, stop_name, delta_minutes) in enumerate(best_by_slot.values(), start=1):
-        train["id"] = idx
+    for _, train, stop_name, delta_minutes in best_by_slot.values():
         deduped.append(train)
         print(
-            f"  Rame #{idx:02d} [{train['direction']:10s}] {train['state']:7s} | "
+            f"  Rame #{train['id']:02d} [{train['direction']:10s}] {train['state']:7s} | "
             f"idx={train['station_index']} -> target={train['target_index']} "
             f"[prochain={stop_name}, dans {delta_minutes:.1f} min]"
         )
 
-    # --- LOGS DE DIAGNOSTIC PRIM ([LOST] / [DIFF]) ---
     current_by_key = {}
-    for train, stop_name, delta_minutes in best_by_slot.values():
-        key = (train["direction"], train["station_index"])
-        current_by_key[key] = (train, stop_name, delta_minutes)
+    for _, train, stop_name, delta_minutes in best_by_slot.values():
+        diag_key = (train["direction"], train["station_index"])
+        current_by_key[diag_key] = (train, stop_name, delta_minutes)
 
-    for key, (old_train, old_stop, old_delta) in _prev_trains_by_key.items():
-        if key not in current_by_key:
+    for diag_key, (old_train, old_stop, old_delta) in _prev_trains_by_key.items():
+        if diag_key not in current_by_key:
             print(
                 f"  [LOST] {old_train['direction']:10s} idx={old_train['station_index']} "
                 f"target={old_train['target_index']} state={old_train['state']} "
                 f"(dernier stop='{old_stop}', delta={old_delta:.1f} min)"
             )
 
-    for key, (train, stop_name, delta_minutes) in current_by_key.items():
-        old = _prev_trains_by_key.get(key)
+    for diag_key, (train, stop_name, delta_minutes) in current_by_key.items():
+        old = _prev_trains_by_key.get(diag_key)
         if old:
             old_train, _, _ = old
             target_changed = old_train["target_index"] != train["target_index"]
@@ -306,7 +359,6 @@ def fetch_live_ligne10():
                 )
 
     _prev_trains_by_key = current_by_key
-    # --------------------------------------------------
 
     print(f"[PRIM] {len(journeys)} courses reçues -> {len(deduped)} rames actives sur la ligne.")
     return {
@@ -314,7 +366,6 @@ def fetch_live_ligne10():
         "live_count": len(deduped),
         "ok": True,
     }
-
 
 
 @app.route("/ligne10/status", methods=["GET"])
