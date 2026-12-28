@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import os
 import re
+import threading
 import time
 import unicodedata
 from flask import Flask, jsonify
@@ -30,6 +31,9 @@ _cached_payload = {
     "ok": False,
     "cache_age_seconds": None,
 }
+
+_fetch_lock = threading.Lock()
+_fetch_in_progress = False
 
 _http_session = requests.Session()
 
@@ -183,23 +187,27 @@ def fetch_live_ligne10():
     global _last_seen_idx, _last_route_pos, _prev_trains_by_key, _train_memory
 
     if not API_KEY:
-        print("[PRIM] PRIM_API_KEY manquante dans l'environnement.")
+        print("[PRIM] PRIM_API_KEY manquante dans l'environnement.", flush=True)
         return None
 
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.3",
+        "User-Agent": "Metroboard-L10/2.4",
     }
 
+    t0 = time.time()
     resp = _http_session.get(
         PRIM_URL,
         headers=headers,
         params={"LineRef": LINE_REF},
         timeout=12,
     )
+    elapsed = time.time() - t0
+    print(f"[PRIM] HTTP {resp.status_code} en {elapsed:.2f}s", flush=True)
+
     if resp.status_code != 200:
-        print(f"[PRIM] Erreur HTTP {resp.status_code} : {resp.text[:200]}")
+        print(f"[PRIM] Erreur HTTP {resp.status_code} : {resp.text[:200]}", flush=True)
         return None
 
     data = resp.json()
@@ -251,7 +259,7 @@ def fetch_live_ligne10():
         next_idx = resolve_station_index(stop_name)
         if next_idx is None:
             skipped_station += 1
-            print(f"[WARN] Station non reconnue : stop_name='{stop_name}' | dest='{destination}'")
+            print(f"[WARN] Station non reconnue : stop_name='{stop_name}' | dest='{destination}'", flush=True)
             continue
 
         at_stop = bool(first_call.get("VehicleAtStop", False))
@@ -284,16 +292,21 @@ def fetch_live_ligne10():
         journey_key = _extract_journey_key(journey, direction, next_idx)
         key = (direction, journey_key)
 
-        # Anti-recul par position sur la route (inclut la boucle d'Auteuil)
+        # Anti-recul et anti-saut > 2 crans par position sur la route (inclut la boucle d'Auteuil)
         route = ROUTE_BOULOGNE if direction == "BOULOGNE" else ROUTE_AUSTERLITZ
         if target_idx in route:
             cur_pos = route.index(target_idx)
             prev_pos = _last_route_pos[direction].get(journey_key)
 
-            if prev_pos is not None and cur_pos < prev_pos and (prev_pos - cur_pos) <= 2:
-                target_idx = route[prev_pos]
-                station_idx = route[max(0, prev_pos - 1)]
-                state = "STOPPED"
+            if prev_pos is not None:
+                if abs(cur_pos - prev_pos) > 2:
+                    _last_route_pos[direction][journey_key] = cur_pos
+                elif cur_pos < prev_pos:
+                    target_idx = route[prev_pos]
+                    station_idx = route[max(0, prev_pos - 1)]
+                    state = "STOPPED"
+                else:
+                    _last_route_pos[direction][journey_key] = cur_pos
             else:
                 _last_route_pos[direction][journey_key] = cur_pos
 
@@ -313,8 +326,9 @@ def fetch_live_ligne10():
             target_idx = 19
             state = "STOPPED"
 
-        if state == "STOPPED":
+        if state == "STOPPED" or station_idx == target_idx:
             target_idx = station_idx
+            state = "STOPPED"
 
         train_obj = {
             "id": _get_stable_train_id(key),
@@ -370,7 +384,8 @@ def fetch_live_ligne10():
         print(
             f"  Rame #{train['id']:02d} [{train['direction']:10s}] {train['state']:7s} | "
             f"idx={train['station_index']} -> target={train['target_index']} "
-            f"[prochain={stop_name}, dans {delta_minutes:.1f} min]"
+            f"[prochain={stop_name}, dans {delta_minutes:.1f} min]",
+            flush=True,
         )
 
     current_by_key = {}
@@ -383,7 +398,8 @@ def fetch_live_ligne10():
             print(
                 f"  [LOST] {old_train['direction']:10s} idx={old_train['station_index']} "
                 f"target={old_train['target_index']} state={old_train['state']} "
-                f"(dernier stop='{old_stop}', delta={old_delta:.1f} min)"
+                f"(dernier stop='{old_stop}', delta={old_delta:.1f} min)",
+                flush=True,
             )
 
     for diag_key, (train, stop_name, delta_minutes) in current_by_key.items():
@@ -398,7 +414,8 @@ def fetch_live_ligne10():
                     f"  [DIFF] {train['direction']:10s} "
                     f"{old_train['station_index']}->{old_train['target_index']} ({old_train['state']}) "
                     f"=> {train['station_index']}->{train['target_index']} ({train['state']}) "
-                    f"[stop='{stop_name}', delta={delta_minutes:.1f} min]"
+                    f"[stop='{stop_name}', delta={delta_minutes:.1f} min]",
+                    flush=True,
                 )
 
     _prev_trains_by_key = current_by_key
@@ -408,7 +425,8 @@ def fetch_live_ligne10():
         f"no_calls={skipped_no_calls} | dir_ignore={skipped_direction} | station_inconnue={skipped_station} | "
         f"filtre_delta={skipped_delta} | candidats={len(candidates)} | "
         f"ecrasees_dedup={dropped_dedup} | hold_actives={kept_by_hold} | hold_expirees={expired_hold} | "
-        f"FINAL={len(deduped)}"
+        f"FINAL={len(deduped)}",
+        flush=True,
     )
 
     return {
@@ -418,27 +436,44 @@ def fetch_live_ligne10():
     }
 
 
+def _background_refresh():
+    global _last_success_ts, _cached_payload, _fetch_in_progress
+    try:
+        fresh = fetch_live_ligne10()
+        if fresh is not None:
+            with _fetch_lock:
+                _cached_payload = fresh
+                _last_success_ts = time.time()
+    except Exception as exc:
+        print(f"[PRIM] Exception : {exc}", flush=True)
+    finally:
+        with _fetch_lock:
+            _fetch_in_progress = False
+
+
 @app.route("/ligne10/status", methods=["GET"])
 def get_ligne10_status():
-    global _last_fetch_ts, _last_success_ts, _cached_payload
+    global _last_fetch_ts, _fetch_in_progress
 
     now_ts = time.time()
-    if now_ts - _last_fetch_ts >= CACHE_TTL_SECONDS:
-        _last_fetch_ts = now_ts
-        try:
-            fresh = fetch_live_ligne10()
-            if fresh is not None:
-                _cached_payload = fresh
-                _last_success_ts = now_ts
-        except Exception as exc:
-            print(f"[PRIM] Exception : {exc}")
+    with _fetch_lock:
+        should_start = (
+            not _fetch_in_progress
+            and (now_ts - _last_fetch_ts >= CACHE_TTL_SECONDS)
+        )
+        if should_start:
+            _last_fetch_ts = now_ts
+            _fetch_in_progress = True
 
-    age = round(now_ts - _last_success_ts, 1) if _last_success_ts else None
-    payload = dict(_cached_payload)
-    payload["cache_age_seconds"] = age
+    if should_start:
+        threading.Thread(target=_background_refresh, daemon=True).start()
 
-    if age is None or age > MAX_STALE_SECONDS:
-        payload["ok"] = False
+    with _fetch_lock:
+        age = round(now_ts - _last_success_ts, 1) if _last_success_ts else None
+        payload = dict(_cached_payload)
+        payload["cache_age_seconds"] = age
+        if age is None or age > MAX_STALE_SECONDS:
+            payload["ok"] = False
 
     return jsonify(payload)
 
