@@ -17,10 +17,10 @@ LINE_REF = "STIF:Line::C01380:"
 
 CACHE_TTL_SECONDS = 5
 MAX_STALE_SECONDS = 45
-HOLD_SECONDS = 12.0
+HOLD_SECONDS = 0.0
 
 # Fenêtre d'affichage (en minutes) autour de l'heure estimée sur calls[0]
-DELTA_MIN = -1.5
+DELTA_MIN = -0.8
 DELTA_MAX = 4.5
 
 _last_fetch_ts = 0.0
