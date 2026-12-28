@@ -137,6 +137,11 @@ _last_seen_idx = {
     "AUSTERLITZ": {},
 }
 
+_last_route_pos = {
+    "BOULOGNE": {},
+    "AUSTERLITZ": {},
+}
+
 
 def _is_loop_zone(idx: int) -> bool:
     return idx in (14, 15, 16, 17, 18, 19, 20, 21, 22)
@@ -175,7 +180,7 @@ def _get_stable_train_id(key: tuple) -> int:
 
 
 def fetch_live_ligne10():
-    global _last_seen_idx, _prev_trains_by_key, _train_memory
+    global _last_seen_idx, _last_route_pos, _prev_trains_by_key, _train_memory
 
     if not API_KEY:
         print("[PRIM] PRIM_API_KEY manquante dans l'environnement.")
@@ -184,7 +189,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.2",
+        "User-Agent": "Metroboard-L10/2.3",
     }
 
     resp = _http_session.get(
@@ -278,6 +283,19 @@ def fetch_live_ligne10():
 
         journey_key = _extract_journey_key(journey, direction, next_idx)
         key = (direction, journey_key)
+
+        # Anti-recul par position sur la route (inclut la boucle d'Auteuil)
+        route = ROUTE_BOULOGNE if direction == "BOULOGNE" else ROUTE_AUSTERLITZ
+        if target_idx in route:
+            cur_pos = route.index(target_idx)
+            prev_pos = _last_route_pos[direction].get(journey_key)
+
+            if prev_pos is not None and cur_pos < prev_pos and (prev_pos - cur_pos) <= 2:
+                target_idx = route[prev_pos]
+                station_idx = route[max(0, prev_pos - 1)]
+                state = "STOPPED"
+            else:
+                _last_route_pos[direction][journey_key] = cur_pos
 
         prev_seen = _last_seen_idx[direction].get(journey_key)
         if prev_seen is not None and not _is_loop_zone(station_idx) and not _is_loop_zone(prev_seen):
