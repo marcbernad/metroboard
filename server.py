@@ -21,7 +21,7 @@ HOLD_SECONDS = 12.0
 
 # Fenêtre d'affichage (en minutes) autour de l'heure estimée sur calls[0]
 DELTA_MIN = -1.5
-DELTA_MAX = 6.0
+DELTA_MAX = 4.5
 
 _last_fetch_ts = 0.0
 _last_success_ts = 0.0
@@ -193,7 +193,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.4",
+        "User-Agent": "Metroboard-L10/2.5",
     }
 
     t0 = time.time()
@@ -340,11 +340,11 @@ def fetch_live_ligne10():
 
         candidates.append((abs(delta_minutes), key, train_obj, stop_name, delta_minutes))
 
-    # Priorité aux rames les plus proches et dédoublonnage par (direction, station_index, state)
+    # Priorité aux rames les plus proches et dédoublonnage par (direction, station_index)
     candidates.sort(key=lambda item: item[0])
     best_by_slot = {}
     for _, key, train, stop_name, delta_minutes in candidates:
-        slot = (train["direction"], train["station_index"], train["state"])
+        slot = (train["direction"], train["station_index"])
         if slot not in best_by_slot:
             best_by_slot[slot] = (key, train, stop_name, delta_minutes)
             seen_this_cycle.add(key)
@@ -367,7 +367,7 @@ def fetch_live_ligne10():
             held_train = dict(entry["train"])
             held_train["state"] = "STOPPED"
             held_train["target_index"] = held_train["station_index"]
-            slot = (held_train["direction"], held_train["station_index"], held_train["state"])
+            slot = (held_train["direction"], held_train["station_index"])
             if slot not in best_by_slot:
                 best_by_slot[slot] = (key, held_train, entry["stop_name"], entry["delta"])
                 kept_by_hold += 1
