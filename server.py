@@ -16,7 +16,11 @@ LINE_REF = "STIF:Line::C01380:"
 
 CACHE_TTL_SECONDS = 10
 MAX_STALE_SECONDS = 45
-HOLD_SECONDS = 30.0
+HOLD_SECONDS = 12.0
+
+# Fenêtre d'affichage (en minutes) autour de l'heure estimée sur calls[0]
+DELTA_MIN = -1.5
+DELTA_MAX = 6.0
 
 _last_fetch_ts = 0.0
 _last_success_ts = 0.0
@@ -180,7 +184,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.1",
+        "User-Agent": "Metroboard-L10/2.2",
     }
 
     resp = _http_session.get(
@@ -210,7 +214,6 @@ def fetch_live_ligne10():
     seen_this_cycle = set()
     candidates = []
 
-    # --- COMPTEURS DE DIAGNOSTIC ---
     skipped_no_calls = 0
     skipped_direction = 0
     skipped_station = 0
@@ -218,7 +221,6 @@ def fetch_live_ligne10():
     dropped_dedup = 0
     kept_by_hold = 0
     expired_hold = 0
-    # -------------------------------
 
     for journey in journeys:
         calls = journey.get("EstimatedCalls", {}).get("EstimatedCall", [])
@@ -259,15 +261,15 @@ def fetch_live_ligne10():
         else:
             delta_minutes = 0.0 if at_stop else 99.0
 
-        if not at_stop and not (-0.5 <= delta_minutes <= 2.5):
+        if not at_stop and not (DELTA_MIN <= delta_minutes <= DELTA_MAX):
             skipped_delta += 1
             continue
 
-        prev_idx, after_next_idx = get_prev_and_next_on_route(next_idx, direction)
+        prev_idx, _ = get_prev_and_next_on_route(next_idx, direction)
 
         if at_stop:
             station_idx = next_idx
-            target_idx = after_next_idx
+            target_idx = next_idx
             state = "STOPPED"
         else:
             station_idx = prev_idx
@@ -281,9 +283,11 @@ def fetch_live_ligne10():
         if prev_seen is not None and not _is_loop_zone(station_idx) and not _is_loop_zone(prev_seen):
             if direction == "AUSTERLITZ" and station_idx > prev_seen:
                 station_idx = prev_seen
+                target_idx = prev_seen
                 state = "STOPPED"
             elif direction == "BOULOGNE" and station_idx < prev_seen:
                 station_idx = prev_seen
+                target_idx = prev_seen
                 state = "STOPPED"
         _last_seen_idx[direction][journey_key] = station_idx
 
@@ -291,8 +295,8 @@ def fetch_live_ligne10():
             target_idx = 19
             state = "STOPPED"
 
-        if station_idx == target_idx:
-            state = "STOPPED"
+        if state == "STOPPED":
+            target_idx = station_idx
 
         train_obj = {
             "id": _get_stable_train_id(key),
@@ -304,10 +308,11 @@ def fetch_live_ligne10():
 
         candidates.append((abs(delta_minutes), key, train_obj, stop_name, delta_minutes))
 
+    # Priorité aux rames les plus proches et dédoublonnage par (direction, station_index, state)
     candidates.sort(key=lambda item: item[0])
     best_by_slot = {}
     for _, key, train, stop_name, delta_minutes in candidates:
-        slot = (train["direction"], train["station_index"], train["target_index"])
+        slot = (train["direction"], train["station_index"], train["state"])
         if slot not in best_by_slot:
             best_by_slot[slot] = (key, train, stop_name, delta_minutes)
             seen_this_cycle.add(key)
@@ -320,6 +325,7 @@ def fetch_live_ligne10():
         else:
             dropped_dedup += 1
 
+    # Mémoire courte (12 s max) pour éviter les chutes collectives sur micro-trous PRIM
     expired_keys = []
     for key, entry in _train_memory.items():
         if key in seen_this_cycle:
@@ -328,7 +334,8 @@ def fetch_live_ligne10():
         if age <= HOLD_SECONDS:
             held_train = dict(entry["train"])
             held_train["state"] = "STOPPED"
-            slot = (held_train["direction"], held_train["station_index"], held_train["target_index"])
+            held_train["target_index"] = held_train["station_index"]
+            slot = (held_train["direction"], held_train["station_index"], held_train["state"])
             if slot not in best_by_slot:
                 best_by_slot[slot] = (key, held_train, entry["stop_name"], entry["delta"])
                 kept_by_hold += 1
@@ -393,7 +400,6 @@ def fetch_live_ligne10():
     }
 
 
-
 @app.route("/ligne10/status", methods=["GET"])
 def get_ligne10_status():
     global _last_fetch_ts, _last_success_ts, _cached_payload
@@ -420,4 +426,5 @@ def get_ligne10_status():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5001)
+    port = int(os.environ.get("PORT", 5001))
+    app.run(host="0.0.0.0", port=port)
