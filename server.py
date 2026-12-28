@@ -210,9 +210,20 @@ def fetch_live_ligne10():
     seen_this_cycle = set()
     candidates = []
 
+    # --- COMPTEURS DE DIAGNOSTIC ---
+    skipped_no_calls = 0
+    skipped_direction = 0
+    skipped_station = 0
+    skipped_delta = 0
+    dropped_dedup = 0
+    kept_by_hold = 0
+    expired_hold = 0
+    # -------------------------------
+
     for journey in journeys:
         calls = journey.get("EstimatedCalls", {}).get("EstimatedCall", [])
         if not calls:
+            skipped_no_calls += 1
             continue
 
         dest_list = journey.get("DestinationName", []) or journey.get("DirectionName", [])
@@ -224,6 +235,7 @@ def fetch_live_ligne10():
         elif "austerlitz" in dest_norm:
             direction = "AUSTERLITZ"
         else:
+            skipped_direction += 1
             continue
 
         first_call = calls[0]
@@ -231,6 +243,7 @@ def fetch_live_ligne10():
         stop_name = stop_list[0].get("value", "") if stop_list else ""
         next_idx = resolve_station_index(stop_name)
         if next_idx is None:
+            skipped_station += 1
             print(f"[WARN] Station non reconnue : stop_name='{stop_name}' | dest='{destination}'")
             continue
 
@@ -247,6 +260,7 @@ def fetch_live_ligne10():
             delta_minutes = 0.0 if at_stop else 99.0
 
         if not at_stop and not (-0.5 <= delta_minutes <= 2.5):
+            skipped_delta += 1
             continue
 
         prev_idx, after_next_idx = get_prev_and_next_on_route(next_idx, direction)
@@ -303,6 +317,8 @@ def fetch_live_ligne10():
                 "stop_name": stop_name,
                 "delta": delta_minutes,
             }
+        else:
+            dropped_dedup += 1
 
     expired_keys = []
     for key, entry in _train_memory.items():
@@ -315,11 +331,13 @@ def fetch_live_ligne10():
             slot = (held_train["direction"], held_train["station_index"], held_train["target_index"])
             if slot not in best_by_slot:
                 best_by_slot[slot] = (key, held_train, entry["stop_name"], entry["delta"])
+                kept_by_hold += 1
         else:
             expired_keys.append(key)
 
     for key in expired_keys:
         del _train_memory[key]
+        expired_hold += 1
 
     deduped = []
     for _, train, stop_name, delta_minutes in best_by_slot.values():
@@ -360,12 +378,20 @@ def fetch_live_ligne10():
 
     _prev_trains_by_key = current_by_key
 
-    print(f"[PRIM] {len(journeys)} courses reçues -> {len(deduped)} rames actives sur la ligne.")
+    print(
+        f"[DIAG] brutes={len(journeys)} | "
+        f"no_calls={skipped_no_calls} | dir_ignore={skipped_direction} | station_inconnue={skipped_station} | "
+        f"filtre_delta={skipped_delta} | candidats={len(candidates)} | "
+        f"ecrasees_dedup={dropped_dedup} | hold_actives={kept_by_hold} | hold_expirees={expired_hold} | "
+        f"FINAL={len(deduped)}"
+    )
+
     return {
         "trains": deduped,
         "live_count": len(deduped),
         "ok": True,
     }
+
 
 
 @app.route("/ligne10/status", methods=["GET"])
