@@ -4,10 +4,11 @@ import re
 import time
 import unicodedata
 from flask import Flask, jsonify
+from flask_cors import CORS
 import requests
 
 app = Flask(__name__)
-
+CORS(app) # Autorise le navigateur / simulateur à lire votre JSON
 API_KEY = os.environ.get("PRIM_API_KEY")
 PRIM_URL = "https://prim.iledefrance-mobilites.fr/marketplace/requete-ligne"
 LINE_REF = "STIF:Line::C01380:"
