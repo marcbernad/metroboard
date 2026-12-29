@@ -231,7 +231,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.18",
+        "User-Agent": "Metroboard-L10/2.19",
     }
 
     t0 = time.time()
@@ -531,24 +531,38 @@ SIMU_HTML = """<!DOCTYPE html>
   <style>
     :root { --bg:#0b0f17; --panel:#131a26; --panel-2:#1a2333; --text:#e5e7eb; --muted:#9ca3af; --accent:#38bdf8; --border:#263248; }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:18px; }
-    .wrap { max-width:1180px; margin:0 auto; display:grid; gap:14px; }
-    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:15px; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:16px; }
+    .wrap { max-width:1280px; margin:0 auto; display:grid; gap:14px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px; }
     .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; }
-    button { background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 11px; cursor:pointer; }
-    button.active { border-color:var(--accent); background:#0c2d42; }
+    button { background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 11px; cursor:pointer; font-size:0.84rem; }
+    button.active { border-color:var(--accent); background:#0c2d42; color:#e0f2fe; }
     .strip { display:grid; grid-template-columns:repeat(23,minmax(0,1fr)); gap:5px; margin-top:12px; }
-    .led-cell { background:#0e1420; border:1px solid var(--border); border-radius:8px; padding:6px 2px; text-align:center; }
-    .bulb { width:16px; height:16px; border-radius:50%; margin:0 auto 4px; background:#111; }
+    .led-cell { background:#0e1420; border:1px solid var(--border); border-radius:8px; padding:6px 2px; text-align:center; cursor:pointer; }
+    .bulb { width:18px; height:18px; border-radius:50%; margin:0 auto 4px; background:#111; }
+    .idx { font-size:0.72rem; font-weight:700; }
+    .name { font-size:0.58rem; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:10px; }
     .kpi { background:var(--panel-2); border-radius:8px; padding:9px; }
-    pre { background:#090d14; border:1px solid var(--border); border-radius:8px; padding:10px; font-size:0.74rem; max-height:240px; overflow:auto; }
+    .grid-compare { display:grid; grid-template-columns:1fr; gap:14px; }
+    pre#raw-json {
+      background:#090d14; border:1px solid var(--border); border-radius:8px;
+      padding:12px; font-size:0.8rem; line-height:1.38;
+      min-height:360px; max-height:62vh; overflow:auto;
+      white-space:pre-wrap; word-break:break-word; margin:8px 0 0;
+    }
+    pre#stream-log {
+      background:#090d14; border:1px solid var(--border); border-radius:8px;
+      padding:10px; font-size:0.78rem; line-height:1.4;
+      max-height:180px; overflow:auto; margin:8px 0 0; color:#cbd5e1;
+    }
+    label.chk { display:flex; align-items:center; gap:6px; font-size:0.84rem; color:var(--muted); cursor:pointer; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="card">
-      <h1 style="margin:0 0 4px;font-size:1.2rem;">Simulateur LED — Ligne 10</h1>
+      <h1 style="margin:0 0 4px;font-size:1.2rem;">Simulateur LED — Ligne 10 (vue vidéo JSON + LEDs)</h1>
       <div class="kpis">
         <div class="kpi"><div style="font-size:.72rem;color:#9ca3af;">Mode</div><div id="kpi-mode" style="font-weight:700;">realtime</div></div>
         <div class="kpi"><div style="font-size:.72rem;color:#9ca3af;">Rames</div><div id="kpi-count" style="font-weight:700;">0</div></div>
@@ -556,8 +570,6 @@ SIMU_HTML = """<!DOCTYPE html>
         <div class="kpi"><div style="font-size:.72rem;color:#9ca3af;">Cache</div><div id="kpi-cache" style="font-weight:700;">—</div></div>
       </div>
       <div class="strip" id="strip"></div>
-    </div>
-    <div class="card">
       <div class="row" id="mode-buttons">
         <button data-mode="realtime" class="active">Temps réel</button>
         <button data-mode="wave_boot">Vague démarrage</button>
@@ -571,26 +583,51 @@ SIMU_HTML = """<!DOCTYPE html>
         <button id="src-api" class="active">API Render (15s)</button>
         <button id="src-sim">Simulation locale</button>
         <button id="btn-refresh">Actualiser</button>
+        <button id="btn-pause">Pause flux</button>
+        <button id="btn-copy">Copier JSON</button>
+        <label class="chk"><input type="checkbox" id="autoscroll" checked /> Auto-scroll flux</label>
       </div>
       <div id="status-line" style="margin-top:8px;color:#9ca3af;font-size:.85rem;">En attente…</div>
-      <pre id="raw-json">{}</pre>
+    </div>
+
+    <div class="grid-compare">
+      <div class="card">
+        <strong>Flux comparatif (dernier état + diffs)</strong>
+        <pre id="stream-log"></pre>
+      </div>
+      <div class="card">
+        <strong>JSON brut complet</strong>
+        <pre id="raw-json">{}</pre>
+      </div>
     </div>
   </div>
   <script>
     const NUM_LEDS = 23, ORANGE = [255,100,0], VIOLET = [148,0,211], CYAN = [0,210,255];
+    const STATIONS = ["Austerlitz","Jussieu","Card. Lemoine","Maubert","Cluny","Odéon","Mabillon","Sèvres-Bab.","Vaneau","Duroc","Ségur","La Motte","Émile Zola","Ch. Michels","Javel","Ég. Auteuil","M.-A. Auteuil","Pte Auteuil","Jean Jaurès","Boulogne","M.-A. Molitor","Chardon","Mirabeau"];
     const ROUTE_BOULOGNE = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19];
     const ROUTE_AUSTERLITZ = [19,18,20,21,22,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0];
-    let mode = "realtime", source = "api", timer = null, smoothed = new Map();
+    let mode = "realtime", source = "api", paused = false, timer = null, smoothed = new Map(), lastSig = "";
     const strip = document.getElementById("strip"), bulbs = [];
-    for (let i=0;i<NUM_LEDS;i++){ const c=document.createElement("div"); c.className="led-cell"; c.innerHTML=`<div class="bulb"></div><div style="font-size:.7rem;">#${i}</div>`; strip.appendChild(c); bulbs.push(c.querySelector(".bulb")); }
+    for (let i=0;i<NUM_LEDS;i++){ const c=document.createElement("div"); c.className="led-cell"; c.innerHTML=`<div class="bulb"></div><div class="idx">#${i}</div><div class="name">${STATIONS[i]}</div>`; strip.appendChild(c); bulbs.push(c.querySelector(".bulb")); }
     function syncSource(){
       document.getElementById("src-api").classList.toggle("active", source==="api");
       document.getElementById("src-sim").classList.toggle("active", source==="sim");
       if(timer){ clearInterval(timer); timer=null; }
-      if(source==="api"){ fetchApi(); timer=setInterval(fetchApi, 15000); }
+      if(source==="api" && !paused){ fetchApi(); timer=setInterval(fetchApi, 15000); }
+    }
+    function appendStream(data){
+      const trains = data.trains || [];
+      const compact = trains.map(x => `${x.id}:${x.direction[0]}${x.station_index}->${x.target_index}(${x.state[0]})`).join(" ");
+      const sig = `${data.ok}|${trains.length}|${compact}`;
+      const stamp = new Date().toLocaleTimeString();
+      const logEl = document.getElementById("stream-log");
+      const mark = sig === lastSig ? "=" : "*";
+      lastSig = sig;
+      logEl.textContent += `${mark} ${stamp} ok=${data.ok} age=${data.cache_age_seconds ?? "?"}s n=${data.live_count ?? trains.length} q=${data.quota_calls_today ?? "?"}/${data.quota_soft_cap ?? "?"} | ${compact}\n`;
+      if(document.getElementById("autoscroll").checked) logEl.scrollTop = logEl.scrollHeight;
     }
     async function fetchApi(){
-      if(source!=="api") return;
+      if(source!=="api" || paused) return;
       try{
         const res = await fetch("/ligne10/status?debug=1",{cache:"no-store"});
         const data = await res.json();
@@ -599,6 +636,7 @@ SIMU_HTML = """<!DOCTYPE html>
         const now = performance.now();
         for(const t of (data.trains||[])) smoothed.set(`${t.direction}:${t.id??t.station_index}`,{train:t,lastSeenMs:now});
         for(const [k,v] of smoothed.entries()) if(now-v.lastSeenMs>20000) smoothed.delete(k);
+        appendStream(data);
         document.getElementById("status-line").textContent = `OK · ${data.live_count??0} rames · quota ${data.quota_calls_today??"?"}/${data.quota_soft_cap??"?"}`;
       }catch(e){ document.getElementById("status-line").textContent = `Erreur : ${e.message}`; }
     }
@@ -606,6 +644,8 @@ SIMU_HTML = """<!DOCTYPE html>
     document.getElementById("src-api").onclick=()=>{ source="api"; syncSource(); };
     document.getElementById("src-sim").onclick=()=>{ source="sim"; syncSource(); };
     document.getElementById("btn-refresh").onclick=()=>fetchApi();
+    document.getElementById("btn-pause").onclick=()=>{ paused=!paused; document.getElementById("btn-pause").classList.toggle("active",paused); document.getElementById("btn-pause").textContent=paused?"Reprendre flux":"Pause flux"; if(!paused) syncSource(); };
+    document.getElementById("btn-copy").onclick=()=>navigator.clipboard?.writeText(document.getElementById("raw-json").textContent);
     const scale=(rgb,k)=>[Math.round(rgb[0]*k),Math.round(rgb[1]*k),Math.round(rgb[2]*k)];
     function render(nowMs){
       const t = nowMs/1000, frame = Array.from({length:NUM_LEDS},()=>[0,0,0]);
