@@ -17,12 +17,12 @@ LINE_REF = "STIF:Line::C01380:"
 
 CACHE_TTL_SECONDS = 5
 MAX_STALE_SECONDS = 45
-HOLD_SECONDS = 0.0
+HOLD_SECONDS = 6.0
 MEMORY_TTL_SECONDS = 60.0
 
 # Fenêtre d'affichage (en minutes) autour de l'heure estimée sur calls[0]
-DELTA_MIN = -0.5
-DELTA_MAX = 4.0
+DELTA_MIN = -0.35
+DELTA_MAX = 6.0
 
 # Garde-fou terminus : évite d'afficher une rame "collée" au bout avant son départ effectif
 TERMINUS_DEPART_MAX_DELTA = 1.5
@@ -41,6 +41,7 @@ _last_diag = {
     "filtre_delta": 0,
     "terminus_ignores": 0,
     "ecrasees_dedup": 0,
+    "hold_actives": 0,
     "final": 0,
 }
 
@@ -205,7 +206,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.14",
+        "User-Agent": "Metroboard-L10/2.15",
     }
 
     t0 = time.time()
@@ -298,10 +299,9 @@ def fetch_live_ligne10():
         else:
             delta_minutes = 0.0 if at_stop else 99.0
 
-        if not at_stop:
-            if delta_minutes < -0.2 or delta_minutes > DELTA_MAX:
-                skipped_delta += 1
-                continue
+        if not at_stop and not (DELTA_MIN <= delta_minutes <= DELTA_MAX):
+            skipped_delta += 1
+            continue
 
         if not at_stop and next_idx in (0, 19) and delta_minutes > TERMINUS_DEPART_MAX_DELTA:
             skipped_terminus += 1
@@ -309,7 +309,7 @@ def fetch_live_ligne10():
 
         prev_idx, _ = get_prev_and_next_on_route(next_idx, direction)
 
-        if at_stop or delta_minutes <= 0.1:
+        if at_stop:
             station_idx = next_idx
             target_idx = next_idx
             state = "STOPPED"
@@ -327,8 +327,11 @@ def fetch_live_ligne10():
             prev_pos = _last_route_pos[direction].get(journey_key)
 
             if prev_pos is not None:
-                if abs(cur_pos - prev_pos) > 2:
-                    _last_route_pos[direction][journey_key] = cur_pos
+                if cur_pos > prev_pos + 2:
+                    clamped_pos = prev_pos + 2
+                    target_idx = route[clamped_pos]
+                    station_idx = route[max(0, clamped_pos - 1)]
+                    _last_route_pos[direction][journey_key] = clamped_pos
                 elif cur_pos < prev_pos:
                     target_idx = route[prev_pos]
                     station_idx = route[max(0, prev_pos - 1)]
@@ -453,6 +456,7 @@ def fetch_live_ligne10():
         "filtre_delta": skipped_delta,
         "terminus_ignores": skipped_terminus,
         "ecrasees_dedup": dropped_dedup,
+        "hold_actives": kept_by_hold,
         "final": len(deduped),
     }
 
