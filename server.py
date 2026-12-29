@@ -205,7 +205,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.13",
+        "User-Agent": "Metroboard-L10/2.14",
     }
 
     t0 = time.time()
@@ -298,9 +298,10 @@ def fetch_live_ligne10():
         else:
             delta_minutes = 0.0 if at_stop else 99.0
 
-        if not at_stop and not (DELTA_MIN <= delta_minutes <= DELTA_MAX):
-            skipped_delta += 1
-            continue
+        if not at_stop:
+            if delta_minutes < -0.2 or delta_minutes > DELTA_MAX:
+                skipped_delta += 1
+                continue
 
         if not at_stop and next_idx in (0, 19) and delta_minutes > TERMINUS_DEPART_MAX_DELTA:
             skipped_terminus += 1
@@ -308,7 +309,7 @@ def fetch_live_ligne10():
 
         prev_idx, _ = get_prev_and_next_on_route(next_idx, direction)
 
-        if at_stop:
+        if at_stop or delta_minutes <= 0.1:
             station_idx = next_idx
             target_idx = next_idx
             state = "STOPPED"
