@@ -18,12 +18,12 @@ LINE_REF = "STIF:Line::C01380:"
 CACHE_TTL_SECONDS = 5
 MAX_STALE_SECONDS = 45
 HOLD_SECONDS = 0.0
-STATE_FLIP_HOLD_SECONDS = 25.0
+STATE_FLIP_HOLD_SECONDS = 15.0
 MEMORY_TTL_SECONDS = 60.0
 
 # Fenêtre d'affichage (en minutes) autour de l'heure estimée sur calls[0]
-DELTA_MIN = -0.8
-DELTA_MAX = 4.5
+DELTA_MIN = -0.5
+DELTA_MAX = 4.0
 
 _last_fetch_ts = 0.0
 _last_success_ts = 0.0
@@ -211,6 +211,10 @@ def _stabilize_state(key: tuple, station_idx: int, target_idx: int, state: str, 
 
 
 def _stabilize_target(key: tuple, station_idx: int, target_idx: int, direction: str, now_ts: float) -> int:
+    if _is_loop_zone(station_idx) or _is_loop_zone(target_idx):
+        _target_memory[key] = {"station": station_idx, "target": target_idx, "ts": now_ts}
+        return target_idx
+
     route = ROUTE_BOULOGNE if direction == "BOULOGNE" else ROUTE_AUSTERLITZ
     prev = _target_memory.get(key)
     if prev is None:
@@ -244,7 +248,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.8",
+        "User-Agent": "Metroboard-L10/2.9",
     }
 
     t0 = time.time()
@@ -255,25 +259,36 @@ def fetch_live_ligne10():
         timeout=12,
     )
     elapsed = time.time() - t0
-    print(f"[PRIM] HTTP {resp.status_code} en {elapsed:.2f}s", flush=True)
 
     if resp.status_code != 200:
-        print(f"[PRIM] Erreur HTTP {resp.status_code} : {resp.text[:200]}", flush=True)
+        print(f"[PRIM] HTTP {resp.status_code} en {elapsed:.2f}s : {resp.text[:200]}", flush=True)
         return None
 
     data = resp.json()
-    deliveries = (
-        data.get("Siri", {})
-        .get("ServiceDelivery", {})
-        .get("EstimatedTimetableDelivery", [])
-    )
+    service_delivery = data.get("Siri", {}).get("ServiceDelivery", {})
+    resp_dt = parse_iso_datetime(service_delivery.get("ResponseTimestamp", ""))
+    deliveries = service_delivery.get("EstimatedTimetableDelivery", [])
 
     journeys = []
+    recorded_ages = []
+    now = datetime.now(timezone.utc)
     for delivery in deliveries:
         for frame in delivery.get("EstimatedJourneyVersionFrame", []):
-            journeys.extend(frame.get("EstimatedVehicleJourney", []))
+            for j in frame.get("EstimatedVehicleJourney", []):
+                journeys.append(j)
+                rec_dt = parse_iso_datetime(j.get("RecordedAtTime", ""))
+                if rec_dt is not None:
+                    recorded_ages.append(max(0.0, (now - rec_dt).total_seconds()))
 
-    now = datetime.now(timezone.utc)
+    prim_age_str = (
+        f"min={min(recorded_ages):.0f}s max={max(recorded_ages):.0f}s"
+        if recorded_ages else "n/a"
+    )
+    resp_age_str = (
+        f"{(now - resp_dt).total_seconds():.1f}s" if resp_dt is not None else "n/a"
+    )
+    print(f"[PRIM] HTTP 200 en {elapsed:.2f}s | resp_age={resp_age_str} | recorded_age=({prim_age_str})", flush=True)
+
     now_ts = time.time()
     _cleanup_memories(now_ts)
     seen_this_cycle = set()
@@ -344,7 +359,6 @@ def fetch_live_ligne10():
         journey_key = _extract_journey_key(journey, direction, next_idx)
         key = (direction, journey_key)
 
-        # Anti-recul et anti-saut > 2 crans par position sur la route (inclut la boucle d'Auteuil)
         route = ROUTE_BOULOGNE if direction == "BOULOGNE" else ROUTE_AUSTERLITZ
         if target_idx in route:
             cur_pos = route.index(target_idx)
@@ -395,7 +409,6 @@ def fetch_live_ligne10():
 
         candidates.append((abs(delta_minutes), key, train_obj, stop_name, delta_minutes))
 
-    # Priorité aux rames les plus proches et dédoublonnage par (direction, station_index)
     candidates.sort(key=lambda item: item[0])
     best_by_slot = {}
     for _, key, train, stop_name, delta_minutes in candidates:
@@ -412,7 +425,6 @@ def fetch_live_ligne10():
         else:
             dropped_dedup += 1
 
-    # Mémoire courte désactivée (HOLD_SECONDS = 0.0) pour éviter les rames fantômes
     expired_keys = []
     for key, entry in _train_memory.items():
         if key in seen_this_cycle:
