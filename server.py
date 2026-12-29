@@ -24,6 +24,9 @@ MEMORY_TTL_SECONDS = 60.0
 DELTA_MIN = -0.5
 DELTA_MAX = 4.0
 
+# Garde-fou terminus : évite d'afficher une rame "collée" au bout avant son départ effectif
+TERMINUS_DEPART_MAX_DELTA = 1.5
+
 _last_fetch_ts = 0.0
 _last_success_ts = 0.0
 _cached_payload = {
@@ -36,6 +39,7 @@ _last_diag = {
     "brutes": 0,
     "candidats": 0,
     "filtre_delta": 0,
+    "terminus_ignores": 0,
     "ecrasees_dedup": 0,
     "final": 0,
 }
@@ -201,7 +205,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.12",
+        "User-Agent": "Metroboard-L10/2.13",
     }
 
     t0 = time.time()
@@ -250,6 +254,7 @@ def fetch_live_ligne10():
     skipped_direction = 0
     skipped_station = 0
     skipped_delta = 0
+    skipped_terminus = 0
     dropped_dedup = 0
     kept_by_hold = 0
     expired_hold = 0
@@ -295,6 +300,10 @@ def fetch_live_ligne10():
 
         if not at_stop and not (DELTA_MIN <= delta_minutes <= DELTA_MAX):
             skipped_delta += 1
+            continue
+
+        if not at_stop and next_idx in (0, 19) and delta_minutes > TERMINUS_DEPART_MAX_DELTA:
+            skipped_terminus += 1
             continue
 
         prev_idx, _ = get_prev_and_next_on_route(next_idx, direction)
@@ -404,15 +413,6 @@ def fetch_live_ligne10():
             f"[prochain={stop_name}, dans {delta_minutes:.1f} min, at_stop={at_stop}, key={short_key}]",
             flush=True,
         )
-        if (train["direction"] == "BOULOGNE" and train["station_index"] == 0) or (
-            train["direction"] == "AUSTERLITZ" and train["station_index"] == 19
-        ):
-            print(
-                f"  [TERMINUS_CHECK] id={train['id']} dir={train['direction']} "
-                f"idx={train['station_index']} stop='{stop_name}' delta={delta_minutes:.1f} "
-                f"at_stop={at_stop} key={key[1]}",
-                flush=True,
-            )
 
     current_by_key = {}
     for _, train, stop_name, delta_minutes, _ in best_by_slot.values():
@@ -450,6 +450,7 @@ def fetch_live_ligne10():
         "brutes": len(journeys),
         "candidats": len(candidates),
         "filtre_delta": skipped_delta,
+        "terminus_ignores": skipped_terminus,
         "ecrasees_dedup": dropped_dedup,
         "final": len(deduped),
     }
@@ -457,7 +458,7 @@ def fetch_live_ligne10():
     print(
         f"[DIAG] brutes={len(journeys)} | "
         f"no_calls={skipped_no_calls} | dir_ignore={skipped_direction} | station_inconnue={skipped_station} | "
-        f"filtre_delta={skipped_delta} | candidats={len(candidates)} | "
+        f"filtre_delta={skipped_delta} | terminus_ignores={skipped_terminus} | candidats={len(candidates)} | "
         f"ecrasees_dedup={dropped_dedup} | hold_actives={kept_by_hold} | hold_expirees={expired_hold} | "
         f"FINAL={len(deduped)}",
         flush=True,
