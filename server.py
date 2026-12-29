@@ -18,7 +18,8 @@ LINE_REF = "STIF:Line::C01380:"
 CACHE_TTL_SECONDS = 5
 MAX_STALE_SECONDS = 45
 HOLD_SECONDS = 0.0
-STATE_FLIP_HOLD_SECONDS = 18.0
+STATE_FLIP_HOLD_SECONDS = 25.0
+MEMORY_TTL_SECONDS = 60.0
 
 # Fenêtre d'affichage (en minutes) autour de l'heure estimée sur calls[0]
 DELTA_MIN = -0.8
@@ -148,6 +149,7 @@ _last_route_pos = {
 }
 
 _state_memory = {}
+_target_memory = {}
 
 
 def _is_loop_zone(idx: int) -> bool:
@@ -208,6 +210,30 @@ def _stabilize_state(key: tuple, station_idx: int, target_idx: int, state: str, 
     return state
 
 
+def _stabilize_target(key: tuple, station_idx: int, target_idx: int, direction: str, now_ts: float) -> int:
+    route = ROUTE_BOULOGNE if direction == "BOULOGNE" else ROUTE_AUSTERLITZ
+    prev = _target_memory.get(key)
+    if prev is None:
+        _target_memory[key] = {"station": station_idx, "target": target_idx, "ts": now_ts}
+        return target_idx
+
+    if prev["station"] == station_idx and prev["target"] != target_idx:
+        if (now_ts - prev["ts"]) < STATE_FLIP_HOLD_SECONDS:
+            if prev["target"] in route and target_idx in route:
+                if abs(route.index(prev["target"]) - route.index(target_idx)) == 1:
+                    return prev["target"]
+
+    _target_memory[key] = {"station": station_idx, "target": target_idx, "ts": now_ts}
+    return target_idx
+
+
+def _cleanup_memories(now_ts: float):
+    for store in (_state_memory, _target_memory):
+        expired = [k for k, v in store.items() if (now_ts - v["ts"]) > MEMORY_TTL_SECONDS]
+        for k in expired:
+            del store[k]
+
+
 def fetch_live_ligne10():
     global _last_seen_idx, _last_route_pos, _prev_trains_by_key, _train_memory
 
@@ -218,7 +244,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.7",
+        "User-Agent": "Metroboard-L10/2.8",
     }
 
     t0 = time.time()
@@ -249,6 +275,7 @@ def fetch_live_ligne10():
 
     now = datetime.now(timezone.utc)
     now_ts = time.time()
+    _cleanup_memories(now_ts)
     seen_this_cycle = set()
     candidates = []
 
@@ -351,6 +378,7 @@ def fetch_live_ligne10():
             target_idx = 19
             state = "STOPPED"
 
+        target_idx = _stabilize_target(key, station_idx, target_idx, direction, now_ts)
         state = _stabilize_state(key, station_idx, target_idx, state, now_ts)
 
         if state == "STOPPED" or station_idx == target_idx:
@@ -398,7 +426,7 @@ def fetch_live_ligne10():
             if slot not in best_by_slot:
                 best_by_slot[slot] = (key, held_train, entry["stop_name"], entry["delta"])
                 kept_by_hold += 1
-        else:
+        elif age > MEMORY_TTL_SECONDS:
             expired_keys.append(key)
 
     for key in expired_keys:
