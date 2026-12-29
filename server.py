@@ -201,7 +201,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.11",
+        "User-Agent": "Metroboard-L10/2.12",
     }
 
     t0 = time.time()
@@ -356,14 +356,14 @@ def fetch_live_ligne10():
             "state": state,
         }
 
-        candidates.append((abs(delta_minutes), key, train_obj, stop_name, delta_minutes))
+        candidates.append((abs(delta_minutes), key, train_obj, stop_name, delta_minutes, at_stop))
 
     candidates.sort(key=lambda item: item[0])
     best_by_slot = {}
-    for _, key, train, stop_name, delta_minutes in candidates:
+    for _, key, train, stop_name, delta_minutes, at_stop in candidates:
         slot = (train["direction"], train["station_index"])
         if slot not in best_by_slot:
-            best_by_slot[slot] = (key, train, stop_name, delta_minutes)
+            best_by_slot[slot] = (key, train, stop_name, delta_minutes, at_stop)
             seen_this_cycle.add(key)
             _train_memory[key] = {
                 "train": train,
@@ -385,7 +385,7 @@ def fetch_live_ligne10():
             held_train["target_index"] = held_train["station_index"]
             slot = (held_train["direction"], held_train["station_index"])
             if slot not in best_by_slot:
-                best_by_slot[slot] = (key, held_train, entry["stop_name"], entry["delta"])
+                best_by_slot[slot] = (key, held_train, entry["stop_name"], entry["delta"], True)
                 kept_by_hold += 1
         elif age > MEMORY_TTL_SECONDS:
             expired_keys.append(key)
@@ -395,17 +395,27 @@ def fetch_live_ligne10():
         expired_hold += 1
 
     deduped = []
-    for _, train, stop_name, delta_minutes in best_by_slot.values():
+    for key, train, stop_name, delta_minutes, at_stop in best_by_slot.values():
         deduped.append(train)
+        short_key = key[1].split(":")[-1]
         print(
             f"  Rame #{train['id']:02d} [{train['direction']:10s}] {train['state']:7s} | "
             f"idx={train['station_index']} -> target={train['target_index']} "
-            f"[prochain={stop_name}, dans {delta_minutes:.1f} min]",
+            f"[prochain={stop_name}, dans {delta_minutes:.1f} min, at_stop={at_stop}, key={short_key}]",
             flush=True,
         )
+        if (train["direction"] == "BOULOGNE" and train["station_index"] == 0) or (
+            train["direction"] == "AUSTERLITZ" and train["station_index"] == 19
+        ):
+            print(
+                f"  [TERMINUS_CHECK] id={train['id']} dir={train['direction']} "
+                f"idx={train['station_index']} stop='{stop_name}' delta={delta_minutes:.1f} "
+                f"at_stop={at_stop} key={key[1]}",
+                flush=True,
+            )
 
     current_by_key = {}
-    for _, train, stop_name, delta_minutes in best_by_slot.values():
+    for _, train, stop_name, delta_minutes, _ in best_by_slot.values():
         diag_key = (train["direction"], train["station_index"])
         current_by_key[diag_key] = (train, stop_name, delta_minutes)
 
