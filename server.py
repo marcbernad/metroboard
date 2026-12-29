@@ -4,7 +4,7 @@ import re
 import threading
 import time
 import unicodedata
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 import requests
 
@@ -206,7 +206,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.15",
+        "User-Agent": "Metroboard-L10/2.16",
     }
 
     t0 = time.time()
@@ -519,6 +519,219 @@ def get_ligne10_status():
             payload["diag"] = dict(_last_diag)
 
     return jsonify(payload)
+
+
+SIMU_HTML = """<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simulateur LED — Ligne 10</title>
+  <style>
+    :root {
+      --bg: #0b0f17; --panel: #131a26; --panel-2: #1a2333;
+      --text: #e5e7eb; --muted: #9ca3af; --accent: #38bdf8; --border: #263248;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 18px; }
+    .wrap { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 15px; }
+    h1 { margin: 0 0 4px; font-size: 1.2rem; }
+    .sub { color: var(--muted); font-size: 0.85rem; }
+    .grid-2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; }
+    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+    button { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 11px; font-size: 0.84rem; cursor: pointer; }
+    button.active { border-color: var(--accent); background: #0c2d42; color: #e0f2fe; }
+    .strip { display: grid; grid-template-columns: repeat(23, minmax(0, 1fr)); gap: 5px; margin-top: 12px; }
+    .led-cell { background: #0e1420; border: 1px solid var(--border); border-radius: 8px; padding: 6px 2px; text-align: center; cursor: pointer; }
+    .bulb { width: 16px; height: 16px; border-radius: 50%; margin: 0 auto 4px; background: #111; }
+    .idx { font-size: 0.7rem; font-weight: 700; }
+    .name { font-size: 0.6rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+    .kpi { background: var(--panel-2); border-radius: 8px; padding: 9px; }
+    .kpi .l { font-size: 0.72rem; color: var(--muted); }
+    .kpi .v { font-size: 1.02rem; font-weight: 700; margin-top: 2px; }
+    pre { background: #090d14; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 0.74rem; max-height: 240px; overflow: auto; margin: 8px 0 0; }
+    label.range { display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Simulateur LED — Ligne 10 (hébergé sur Render)</h1>
+      <div class="sub"><span style="color:#ff6400">● BOULOGNE</span> · <span style="color:#c084fc">● AUSTERLITZ</span> · Endpoint : <code>/ligne10/status</code></div>
+      <div class="kpis">
+        <div class="kpi"><div class="l">Mode</div><div class="v" id="kpi-mode">realtime</div></div>
+        <div class="kpi"><div class="l">En direct rames</div><div class="v" id="kpi-count">0</div></div>
+        <div class="kpi"><div class="l">Croisements</div><div class="v" id="kpi-cross">0</div></div>
+        <div class="kpi"><div class="l">Cache</div><div class="v" id="kpi-cache">—</div></div>
+      </div>
+      <div class="strip" id="strip"></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <strong>Motifs</strong>
+        <div class="row" id="mode-buttons">
+          <button data-mode="realtime" class="active">Temps réel</button>
+          <button data-mode="wave_boot">Vague démarrage</button>
+          <button data-mode="wave">Vague continue</button>
+          <button data-mode="chase">Chenillard</button>
+          <button data-mode="breathe">Respiration</button>
+          <button data-mode="pingpong">Ping-Pong</button>
+          <button data-mode="off">Éteint</button>
+        </div>
+        <div class="row" style="margin-top:12px;">
+          <label class="range">Luminosité <input id="brightness" type="range" min="0.1" max="1" step="0.05" value="0.85"></label>
+          <label class="range">Vitesse <input id="speed" type="range" min="0.5" max="2.5" step="0.1" value="1.0"></label>
+        </div>
+        <div class="row" style="margin-top:12px;">
+          <button id="src-api" class="active">API Render (5s)</button>
+          <button id="src-sim">Simulation locale</button>
+          <button id="btn-refresh">Actualiser</button>
+        </div>
+        <div class="row">
+          <button onclick="loadPreset('crossing_stop')">Croisement à quai</button>
+          <button onclick="loadPreset('crossing_move')">Croisement approche</button>
+          <button onclick="loadPreset('loop')">Boucle Auteuil</button>
+        </div>
+        <div class="sub" id="status-line" style="margin-top:10px;">En attente…</div>
+      </div>
+      <div class="card">
+        <strong>JSON brut reçu</strong>
+        <pre id="raw-json">{}</pre>
+      </div>
+    </div>
+  </div>
+  <script>
+    const NUM_LEDS = 23;
+    const STATIONS = ["Austerlitz","Jussieu","Card. Lemoine","Maubert","Cluny","Odéon","Mabillon","Sèvres-Bab.","Vaneau","Duroc","Ségur","La Motte","Émile Zola","Ch. Michels","Javel","Ég. Auteuil","M.-A. Auteuil","Pte Auteuil","Jean Jaurès","Boulogne","M.-A. Molitor","Chardon","Mirabeau"];
+    const ROUTE_BOULOGNE = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19];
+    const ROUTE_AUSTERLITZ = [19,18,20,21,22,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0];
+    const ORANGE = [255,100,0], VIOLET = [148,0,211], CYAN = [0,210,255];
+    let mode = "realtime", source = "api", timer = null, localTrains = [], smoothed = new Map();
+    const strip = document.getElementById("strip"), bulbs = [];
+    for (let i = 0; i < NUM_LEDS; i++) {
+      const c = document.createElement("div"); c.className = "led-cell";
+      c.innerHTML = `<div class="bulb"></div><div class="idx">#${i}</div><div class="name">${STATIONS[i]}</div>`;
+      c.onclick = () => toggleLocal(i); strip.appendChild(c); bulbs.push(c.querySelector(".bulb"));
+    }
+    function toggleLocal(idx) {
+      source = "sim"; syncSource();
+      const pos = localTrains.findIndex(t => t.station_index === idx);
+      if (pos >= 0) localTrains.splice(pos, 1);
+      else localTrains.push({ id: Date.now()%100, station_index: idx, target_index: idx, direction: idx<11?"BOULOGNE":"AUSTERLITZ", state: "STOPPED" });
+      ingest(localTrains, { ok: true, source: "local", trains: localTrains });
+    }
+    function loadPreset(name) {
+      source = "sim"; syncSource();
+      if (name === "crossing_stop") localTrains = [{id:1,station_index:9,target_index:9,direction:"BOULOGNE",state:"STOPPED"},{id:2,station_index:9,target_index:9,direction:"AUSTERLITZ",state:"STOPPED"}];
+      else if (name === "crossing_move") localTrains = [{id:3,station_index:7,target_index:8,direction:"BOULOGNE",state:"MOVING"},{id:4,station_index:9,target_index:8,direction:"AUSTERLITZ",state:"MOVING"}];
+      else localTrains = [{id:5,station_index:16,target_index:17,direction:"BOULOGNE",state:"MOVING"},{id:6,station_index:20,target_index:21,direction:"AUSTERLITZ",state:"MOVING"},{id:7,station_index:22,target_index:14,direction:"AUSTERLITZ",state:"MOVING"}];
+      ingest(localTrains, { ok: true, source: "local", trains: localTrains });
+    }
+    function syncSource() {
+      document.getElementById("src-api").classList.toggle("active", source === "api");
+      document.getElementById("src-sim").classList.toggle("active", source === "sim");
+      if (timer) { clearInterval(timer); timer = null; }
+      if (source === "api") { fetchApi(); timer = setInterval(fetchApi, 5000); }
+    }
+    async function fetchApi() {
+      if (source !== "api") return;
+      try {
+        const res = await fetch("/ligne10/status?debug=1", { cache: "no-store" });
+        const data = await res.json();
+        document.getElementById("raw-json").textContent = JSON.stringify(data, null, 2);
+        document.getElementById("kpi-cache").textContent = data.cache_age_seconds != null ? `${data.cache_age_seconds}s` : "—";
+        ingest(Array.isArray(data.trains) ? data.trains : [], data);
+        document.getElementById("status-line").textContent = `Render OK · ${data.live_count ?? 0} rames · ${new Date().toLocaleTimeString()}`;
+      } catch (e) {
+        document.getElementById("status-line").textContent = `Erreur : ${e.message} (rétention 14s)`;
+      }
+    }
+    function ingest(trains, payload) {
+      const now = performance.now();
+      for (const t of trains) smoothed.set(`${t.direction}:${t.id ?? t.station_index}`, { train: t, lastSeenMs: now });
+      for (const [k, v] of smoothed.entries()) if (now - v.lastSeenMs > 14000) smoothed.delete(k);
+      if (payload && payload.source === "local") {
+        document.getElementById("raw-json").textContent = JSON.stringify(payload, null, 2);
+        document.getElementById("kpi-cache").textContent = "local";
+      }
+    }
+    document.querySelectorAll("#mode-buttons button").forEach(b => b.onclick = () => {
+      mode = b.dataset.mode;
+      document.querySelectorAll("#mode-buttons button").forEach(x => x.classList.toggle("active", x === b));
+      document.getElementById("kpi-mode").textContent = mode;
+    });
+    document.getElementById("src-api").onclick = () => { source = "api"; syncSource(); };
+    document.getElementById("src-sim").onclick = () => { source = "sim"; syncSource(); };
+    document.getElementById("btn-refresh").onclick = () => source === "api" ? fetchApi() : ingest(localTrains, { ok: true, source: "local", trains: localTrains });
+    const scale = (rgb, k) => [Math.round(rgb[0]*k), Math.round(rgb[1]*k), Math.round(rgb[2]*k)];
+    function render(nowMs) {
+      const bright = parseFloat(document.getElementById("brightness").value);
+      const speed = parseFloat(document.getElementById("speed").value);
+      const t = (nowMs / 1000) * speed;
+      const frame = Array.from({ length: NUM_LEDS }, () => [0,0,0]);
+      let crossings = 0;
+      if (mode === "wave_boot") {
+        const path = [...ROUTE_BOULOGNE, ...ROUTE_AUSTERLITZ.slice(1)];
+        const head = Math.floor(t * 14) % path.length;
+        for (let k = 0; k < 4; k++) frame[path[(head - k + path.length) % path.length]] = scale(head < ROUTE_BOULOGNE.length ? ORANGE : VIOLET, 1 - k * 0.22);
+      } else if (mode === "wave") {
+        for (let i = 0; i < NUM_LEDS; i++) { const w = 0.5 + 0.5 * Math.sin(i * 0.45 - t * 2.4); frame[i] = [Math.round(ORANGE[0]*w+VIOLET[0]*(1-w)), Math.round(ORANGE[1]*w+VIOLET[1]*(1-w)), Math.round(ORANGE[2]*w+VIOLET[2]*(1-w))]; }
+      } else if (mode === "chase") {
+        const pos = Math.floor(t * 9) % NUM_LEDS;
+        for (let d = -2; d <= 2; d++) frame[(pos + d + NUM_LEDS) % NUM_LEDS] = scale(CYAN, 1 - Math.abs(d)*0.35);
+      } else if (mode === "breathe") {
+        const p = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * 2.0));
+        for (let i = 0; i < NUM_LEDS; i++) frame[i] = scale(i % 2 === 0 ? ORANGE : VIOLET, p);
+      } else if (mode === "pingpong") {
+        const span = (NUM_LEDS - 1) * 2, raw = Math.floor(t * 12) % span, pos = raw < NUM_LEDS ? raw : span - raw;
+        frame[pos] = raw < NUM_LEDS ? ORANGE : VIOLET;
+      } else if (mode === "realtime") {
+        const slots = Array.from({ length: NUM_LEDS }, () => ({ oStop:false, vStop:false, oMove:false, vMove:false }));
+        let active = 0;
+        for (const [k, e] of smoothed.entries()) {
+          if (nowMs - e.lastSeenMs > 14000) { smoothed.delete(k); continue; }
+          const tr = e.train, idx = Number(tr.station_index), target = Number(tr.target_index ?? idx);
+          if (Number.isNaN(idx) || idx < 0 || idx >= NUM_LEDS) continue;
+          active++;
+          const isO = tr.direction === "BOULOGNE";
+          if (tr.state === "STOPPED") { if (isO) slots[idx].oStop = true; else slots[idx].vStop = true; }
+          else { const dest = (target >= 0 && target < NUM_LEDS) ? target : idx; if (isO) slots[dest].oMove = true; else slots[dest].vMove = true; }
+        }
+        const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 5.0));
+        const altFast = Math.floor(t * 3.5) % 2 === 0, altSlow = Math.floor(t * 1.8) % 2 === 0;
+        for (let i = 0; i < NUM_LEDS; i++) {
+          const s = slots[i], oAny = s.oStop || s.oMove, vAny = s.vStop || s.vMove;
+          if (oAny && vAny) { crossings++; frame[i] = (s.oStop && s.vStop) ? (altSlow ? ORANGE : VIOLET) : scale(altFast ? ORANGE : VIOLET, pulse); }
+          else if (s.oStop) frame[i] = ORANGE;
+          else if (s.vStop) frame[i] = VIOLET;
+          else if (s.oMove) frame[i] = scale(ORANGE, pulse);
+          else if (s.vMove) frame[i] = scale(VIOLET, pulse);
+        }
+        document.getElementById("kpi-count").textContent = String(active);
+      }
+      if (mode !== "realtime") document.getElementById("kpi-count").textContent = String(smoothed.size);
+      document.getElementById("kpi-cross").textContent = String(crossings);
+      for (let i = 0; i < NUM_LEDS; i++) {
+        const [r,g,b] = scale(frame[i], bright);
+        bulbs[i].style.background = `rgb(${r},${g},${b})`;
+        bulbs[i].style.boxShadow = (r+g+b) > 20 ? `0 0 12px rgba(${r},${g},${b},0.85)` : "none";
+      }
+      requestAnimationFrame(render);
+    }
+    syncSource();
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
+"""
+
+
+@app.route("/simu", methods=["GET"])
+def simu_page():
+    return Response(SIMU_HTML, mimetype="text/html; charset=utf-8")
 
 
 if __name__ == "__main__":
