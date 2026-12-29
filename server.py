@@ -15,8 +15,9 @@ API_KEY = os.environ.get("PRIM_API_KEY")
 PRIM_URL = "https://prim.iledefrance-mobilites.fr/marketplace/requete-ligne"
 LINE_REF = "STIF:Line::C01380:"
 
-CACHE_TTL_SECONDS = 5
-MAX_STALE_SECONDS = 45
+CACHE_TTL_SECONDS = 30
+RATE_LIMIT_BACKOFF_SECONDS = 120
+MAX_STALE_SECONDS = 300
 HOLD_SECONDS = 6.0
 MEMORY_TTL_SECONDS = 60.0
 
@@ -29,6 +30,7 @@ TERMINUS_DEPART_MAX_DELTA = 1.5
 
 _last_fetch_ts = 0.0
 _last_success_ts = 0.0
+_backoff_until_ts = 0.0
 _cached_payload = {
     "trains": [],
     "live_count": 0,
@@ -197,7 +199,7 @@ def _get_stable_train_id(key: tuple) -> int:
 
 
 def fetch_live_ligne10():
-    global _last_seen_idx, _last_route_pos, _prev_trains_by_key, _train_memory, _last_diag
+    global _last_seen_idx, _last_route_pos, _prev_trains_by_key, _train_memory, _last_diag, _backoff_until_ts
 
     if not API_KEY:
         print("[PRIM] PRIM_API_KEY manquante dans l'environnement.", flush=True)
@@ -206,7 +208,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.16",
+        "User-Agent": "Metroboard-L10/2.17",
     }
 
     t0 = time.time()
@@ -217,6 +219,14 @@ def fetch_live_ligne10():
         timeout=12,
     )
     elapsed = time.time() - t0
+
+    if resp.status_code == 429:
+        _backoff_until_ts = time.time() + RATE_LIMIT_BACKOFF_SECONDS
+        print(
+            f"[PRIM] HTTP 429 en {elapsed:.2f}s : backoff {RATE_LIMIT_BACKOFF_SECONDS}s activé.",
+            flush=True,
+        )
+        return None
 
     if resp.status_code != 200:
         print(f"[PRIM] HTTP {resp.status_code} en {elapsed:.2f}s : {resp.text[:200]}", flush=True)
@@ -499,6 +509,7 @@ def get_ligne10_status():
     with _fetch_lock:
         should_start = (
             not _fetch_in_progress
+            and now_ts >= _backoff_until_ts
             and (now_ts - _last_fetch_ts >= CACHE_TTL_SECONDS)
         )
         if should_start:
@@ -517,6 +528,7 @@ def get_ligne10_status():
             payload["ok"] = False
         if request.args.get("debug") == "1":
             payload["diag"] = dict(_last_diag)
+            payload["backoff_remaining_seconds"] = max(0, round(_backoff_until_ts - now_ts, 1))
 
     return jsonify(payload)
 
@@ -586,7 +598,7 @@ SIMU_HTML = """<!DOCTYPE html>
           <label class="range">Vitesse <input id="speed" type="range" min="0.5" max="2.5" step="0.1" value="1.0"></label>
         </div>
         <div class="row" style="margin-top:12px;">
-          <button id="src-api" class="active">API Render (5s)</button>
+          <button id="src-api" class="active">API Render (10s)</button>
           <button id="src-sim">Simulation locale</button>
           <button id="btn-refresh">Actualiser</button>
         </div>
@@ -634,7 +646,7 @@ SIMU_HTML = """<!DOCTYPE html>
       document.getElementById("src-api").classList.toggle("active", source === "api");
       document.getElementById("src-sim").classList.toggle("active", source === "sim");
       if (timer) { clearInterval(timer); timer = null; }
-      if (source === "api") { fetchApi(); timer = setInterval(fetchApi, 5000); }
+      if (source === "api") { fetchApi(); timer = setInterval(fetchApi, 10000); }
     }
     async function fetchApi() {
       if (source !== "api") return;
