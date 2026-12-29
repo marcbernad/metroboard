@@ -17,10 +17,11 @@ LINE_REF = "STIF:Line::C01380:"
 
 CACHE_TTL_SECONDS = 5
 MAX_STALE_SECONDS = 45
-HOLD_SECONDS = 0.0
+HOLD_SECONDS = 4.0
+STATE_FLIP_HOLD_SECONDS = 10.0
 
 # Fenêtre d'affichage (en minutes) autour de l'heure estimée sur calls[0]
-DELTA_MIN = -0.8
+DELTA_MIN = -1.5
 DELTA_MAX = 4.5
 
 _last_fetch_ts = 0.0
@@ -146,6 +147,8 @@ _last_route_pos = {
     "AUSTERLITZ": {},
 }
 
+_state_memory = {}
+
 
 def _is_loop_zone(idx: int) -> bool:
     return idx in (14, 15, 16, 17, 18, 19, 20, 21, 22)
@@ -183,6 +186,28 @@ def _get_stable_train_id(key: tuple) -> int:
     return _train_ids_by_key[key]
 
 
+def _stabilize_state(key: tuple, station_idx: int, target_idx: int, state: str, now_ts: float) -> str:
+    if station_idx == target_idx:
+        return "STOPPED"
+    if (key[0] == "BOULOGNE" and station_idx == 19) or (key[0] == "AUSTERLITZ" and station_idx == 0):
+        return "STOPPED"
+
+    prev = _state_memory.get(key)
+    if prev is None:
+        _state_memory[key] = {"state": state, "station": station_idx, "ts": now_ts}
+        return state
+
+    if prev["station"] != station_idx:
+        _state_memory[key] = {"state": state, "station": station_idx, "ts": now_ts}
+        return state
+
+    if prev["state"] != state and (now_ts - prev["ts"]) < STATE_FLIP_HOLD_SECONDS:
+        return prev["state"]
+
+    _state_memory[key] = {"state": state, "station": station_idx, "ts": now_ts}
+    return state
+
+
 def fetch_live_ligne10():
     global _last_seen_idx, _last_route_pos, _prev_trains_by_key, _train_memory
 
@@ -193,7 +218,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.5",
+        "User-Agent": "Metroboard-L10/2.6",
     }
 
     t0 = time.time()
@@ -326,6 +351,8 @@ def fetch_live_ligne10():
             target_idx = 19
             state = "STOPPED"
 
+        state = _stabilize_state(key, station_idx, target_idx, state, now_ts)
+
         if state == "STOPPED" or station_idx == target_idx:
             target_idx = station_idx
             state = "STOPPED"
@@ -357,7 +384,7 @@ def fetch_live_ligne10():
         else:
             dropped_dedup += 1
 
-    # Mémoire courte (12 s max) pour éviter les chutes collectives sur micro-trous PRIM
+    # Mémoire courte (4 s max) pour éviter les chutes collectives sur micro-trous PRIM
     expired_keys = []
     for key, entry in _train_memory.items():
         if key in seen_this_cycle:
