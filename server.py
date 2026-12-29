@@ -4,7 +4,7 @@ import re
 import threading
 import time
 import unicodedata
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 import requests
 
@@ -18,7 +18,6 @@ LINE_REF = "STIF:Line::C01380:"
 CACHE_TTL_SECONDS = 5
 MAX_STALE_SECONDS = 45
 HOLD_SECONDS = 0.0
-STATE_FLIP_HOLD_SECONDS = 15.0
 MEMORY_TTL_SECONDS = 60.0
 
 # Fenêtre d'affichage (en minutes) autour de l'heure estimée sur calls[0]
@@ -32,6 +31,13 @@ _cached_payload = {
     "live_count": 0,
     "ok": False,
     "cache_age_seconds": None,
+}
+_last_diag = {
+    "brutes": 0,
+    "candidats": 0,
+    "filtre_delta": 0,
+    "ecrasees_dedup": 0,
+    "final": 0,
 }
 
 _fetch_lock = threading.Lock()
@@ -148,9 +154,6 @@ _last_route_pos = {
     "AUSTERLITZ": {},
 }
 
-_state_memory = {}
-_target_memory = {}
-
 
 def _is_loop_zone(idx: int) -> bool:
     return idx in (14, 15, 16, 17, 18, 19, 20, 21, 22)
@@ -188,58 +191,8 @@ def _get_stable_train_id(key: tuple) -> int:
     return _train_ids_by_key[key]
 
 
-def _stabilize_state(key: tuple, station_idx: int, target_idx: int, state: str, now_ts: float) -> str:
-    if station_idx == target_idx:
-        return "STOPPED"
-    if (key[0] == "BOULOGNE" and station_idx == 19) or (key[0] == "AUSTERLITZ" and station_idx == 0):
-        return "STOPPED"
-
-    prev = _state_memory.get(key)
-    if prev is None:
-        _state_memory[key] = {"state": state, "station": station_idx, "ts": now_ts}
-        return state
-
-    if prev["station"] != station_idx:
-        _state_memory[key] = {"state": state, "station": station_idx, "ts": now_ts}
-        return state
-
-    if prev["state"] != state and (now_ts - prev["ts"]) < STATE_FLIP_HOLD_SECONDS:
-        return prev["state"]
-
-    _state_memory[key] = {"state": state, "station": station_idx, "ts": now_ts}
-    return state
-
-
-def _stabilize_target(key: tuple, station_idx: int, target_idx: int, direction: str, now_ts: float) -> int:
-    if _is_loop_zone(station_idx) or _is_loop_zone(target_idx):
-        _target_memory[key] = {"station": station_idx, "target": target_idx, "ts": now_ts}
-        return target_idx
-
-    route = ROUTE_BOULOGNE if direction == "BOULOGNE" else ROUTE_AUSTERLITZ
-    prev = _target_memory.get(key)
-    if prev is None:
-        _target_memory[key] = {"station": station_idx, "target": target_idx, "ts": now_ts}
-        return target_idx
-
-    if prev["station"] == station_idx and prev["target"] != target_idx:
-        if (now_ts - prev["ts"]) < STATE_FLIP_HOLD_SECONDS:
-            if prev["target"] in route and target_idx in route:
-                if abs(route.index(prev["target"]) - route.index(target_idx)) == 1:
-                    return prev["target"]
-
-    _target_memory[key] = {"station": station_idx, "target": target_idx, "ts": now_ts}
-    return target_idx
-
-
-def _cleanup_memories(now_ts: float):
-    for store in (_state_memory, _target_memory):
-        expired = [k for k, v in store.items() if (now_ts - v["ts"]) > MEMORY_TTL_SECONDS]
-        for k in expired:
-            del store[k]
-
-
 def fetch_live_ligne10():
-    global _last_seen_idx, _last_route_pos, _prev_trains_by_key, _train_memory
+    global _last_seen_idx, _last_route_pos, _prev_trains_by_key, _train_memory, _last_diag
 
     if not API_KEY:
         print("[PRIM] PRIM_API_KEY manquante dans l'environnement.", flush=True)
@@ -248,7 +201,7 @@ def fetch_live_ligne10():
     headers = {
         "apikey": API_KEY,
         "Accept": "application/json",
-        "User-Agent": "Metroboard-L10/2.9",
+        "User-Agent": "Metroboard-L10/2.11",
     }
 
     t0 = time.time()
@@ -290,7 +243,6 @@ def fetch_live_ligne10():
     print(f"[PRIM] HTTP 200 en {elapsed:.2f}s | resp_age={resp_age_str} | recorded_age=({prim_age_str})", flush=True)
 
     now_ts = time.time()
-    _cleanup_memories(now_ts)
     seen_this_cycle = set()
     candidates = []
 
@@ -392,9 +344,6 @@ def fetch_live_ligne10():
             target_idx = 19
             state = "STOPPED"
 
-        target_idx = _stabilize_target(key, station_idx, target_idx, direction, now_ts)
-        state = _stabilize_state(key, station_idx, target_idx, state, now_ts)
-
         if state == "STOPPED" or station_idx == target_idx:
             target_idx = station_idx
             state = "STOPPED"
@@ -487,6 +436,14 @@ def fetch_live_ligne10():
 
     _prev_trains_by_key = current_by_key
 
+    _last_diag = {
+        "brutes": len(journeys),
+        "candidats": len(candidates),
+        "filtre_delta": skipped_delta,
+        "ecrasees_dedup": dropped_dedup,
+        "final": len(deduped),
+    }
+
     print(
         f"[DIAG] brutes={len(journeys)} | "
         f"no_calls={skipped_no_calls} | dir_ignore={skipped_direction} | station_inconnue={skipped_station} | "
@@ -539,8 +496,11 @@ def get_ligne10_status():
         age = round(now_ts - _last_success_ts, 1) if _last_success_ts else None
         payload = dict(_cached_payload)
         payload["cache_age_seconds"] = age
+        payload["server_timestamp"] = datetime.now(timezone.utc).isoformat()
         if age is None or age > MAX_STALE_SECONDS:
             payload["ok"] = False
+        if request.args.get("debug") == "1":
+            payload["diag"] = dict(_last_diag)
 
     return jsonify(payload)
 
